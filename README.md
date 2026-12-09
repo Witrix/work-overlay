@@ -102,7 +102,7 @@ The same menu opens from the `⋯` button in the panel header. It also has:
 - **Affichage**: **Panneau** (the default), **Tamia**, **Shuby** or **Telula**. Tamia is a small round overlay with the chipmunk of
   the logo, animated by what your sessions do: it types on its tablet while a session works, puts it
   down and waves at you under an orange "!", the disk's edge pulsing orange, when one waits on you (even if another one works), rests when they are idle and falls asleep after
-  10 minutes without activity. It faces you; when the mouse moves, it turns its head and its
+  3 minutes without activity. It faces you; when the mouse moves, it turns its head and its
   eyes to follow it. Two rings circle around it, the 5-hour session (inside) and the week,
   open at the bottom with their percentage in the gap, preceded by S or W. The coffee cup in the top
   right corner keeps the display awake, like the panel's button (orange while it does). Below it, the sessions
@@ -111,17 +111,19 @@ The same menu opens from the `⋯` button in the panel header. It also has:
   it brings forward the first session that waits on you, else the first one that works, like a click on that session;
   when none does, it opens the menu, which a right-click always opens. **Shuby** is the same overlay with a long-haired tortoiseshell tabby cat in place
   of the chipmunk, sitting on a window sill next to a plant: green eyes, white chin and bib, a red bow and a fluffy ringed tail.
-  Instead of the tablet, it plays with a yarn ball while a session works: it swipes it across the floor with one paw,
+  Instead of the tablet, it plays with a yarn ball while a session works (at rest, its paws are empty): it swipes it across the floor with one paw,
   the ball hops and rolls, its loose end trailing, and the other paw swipes it back; its pupils widen and its tail
   swishes. Unlike Tamia, it always follows the mouse with its head and its eyes, as long as it is awake. When a session waits on you, it scratches at your screen with both paws in turn,
   claws out. When it sleeps, it curls up in a ball on the floor, its tail wrapped around it. Through the window, the sky
   shows the weather of the city set with **Météo…**, like Telula's, and by fair days a butterfly flutters outside. **Telula** is the same overlay with a black tricolour miniature American shepherd in
   place of the chipmunk, in front of the sea: tongue out while it pants and a wagging tail. Instead of the tablet, it
-  passes a tennis ball from one paw to the other while a session works, following it with its head, and it hugs a
+  passes a tennis ball from one paw to the other while a session works (no ball at rest), following it with its head, and it hugs a
   bone when it sleeps. The sky shows the weather of the city set with **Météo…** in the **Affichage** menu (sun, clouds,
   fog, rain, snow or storm, and the night there), read from [Open-Meteo](https://open-meteo.com) every 2 hours; only
   the city name is sent. Without a city, the sky stays sunny. Tamia keeps its dark room, with the clouds, rain, snow,
   fog or storm of that city passing in front of it.
+- **Animation**, shown with an animal: **Auto** (the default) follows your sessions; **Travaille**, **T'attend**,
+  **Au repos** or **Dort** keeps the animal in that animation, whatever the sessions do, until you pick **Auto** again.
 - **Nouvelle session…**, also the **Nouvelle session** button under the quotas: opens Claude Code in a folder you
   pick, with an optional prompt, an optional Linear issue and an optional branch, like **Lancer un
   skill** below but without a skill.

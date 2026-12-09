@@ -213,6 +213,10 @@ final class Store: ObservableObject {
         didSet { UserDefaults.standard.set(display, forKey: "display") }
     }
     var mascot: Bool { ["mascot", "shuby", "telula"].contains(display) }
+    // The animation picked in the menu, nil for "auto": the one the sessions give.
+    @Published var forcedMood = UserDefaults.standard.string(forKey: "forcedMood").flatMap(Mood.init(rawValue:)) {
+        didSet { UserDefaults.standard.set(forcedMood?.rawValue, forKey: "forcedMood") }
+    }
     @Published var weather: WeatherNow?
     // The city Open-Meteo did not find, shown in the tooltip and the menu.
     @Published var weatherMissing: String?
@@ -1495,14 +1499,14 @@ struct OverlayView: View {
     }
 }
 
-enum Mood: Equatable { case working, alert, idle, sleeping }
+enum Mood: String, Equatable, CaseIterable { case working, alert, idle, sleeping }
 
-// Alert when a session waits on us (shown in orange), even if another one works; then working, then asleep after 10 min of calm.
+// Alert when a session waits on us (shown in orange), even if another one works; then working, then asleep after 3 min of calm.
 // A session without a status ("?") counts as resting: nothing says that it waits on us.
 func mascotMood(_ sessions: [SessionRow], now: Date) -> Mood {
     if sessions.contains(where: { !["idle", "busy", "?"].contains($0.status) }) { return .alert }
     if sessions.contains(where: { $0.status == "busy" }) { return .working }
-    if sessions.contains(where: { now.timeIntervalSince($0.updated) < 600 }) { return .idle }
+    if sessions.contains(where: { now.timeIntervalSince($0.updated) < 180 }) { return .idle }
     return .sleeping
 }
 
@@ -2608,7 +2612,10 @@ func drawYarn(_ base: GraphicsContext, _ c: CGPoint, spin: Double = 0) {
 }
 
 // The chipmunk of the logo (or Telula, the dog, or Shuby, the cat), seen from the front, drawn in a 100 × 100 box and moved by the clock.
-func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, dog: Bool = false, cat: Bool = false, weather: WeatherNow? = nil) {
+func drawMascot(_ base: GraphicsContext, size: CGSize, pose: Pose, t: Double, dog: Bool = false, cat: Bool = false, weather: WeatherNow? = nil) {
+    // The dog's ball and the cat's yarn only show while a session works: at rest, their paws are empty.
+    var p = pose
+    if dog || cat { p.tablet *= p.code }
     var ctx = base
     ctx.scaleBy(x: size.width / 100, y: size.height / 100)
     let disk = Path(ellipseIn: CGRect(x: 0, y: 0, width: 100, height: 100))
@@ -2787,14 +2794,16 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
             }
         }
     }
-    if p.tablet < 0.98 && dog {
-        var bone = body
-        bone.opacity = (1 - p.tablet) * (1 - p.wave)
-        bone.translateBy(x: 50, y: 79)
-        var shape = Path(roundedRect: CGRect(x: -9.5, y: -1.8, width: 19, height: 3.6), cornerRadius: 1.2)
-        for (x, y): (CGFloat, CGFloat) in [(-9, -1.6), (-9, 1.6), (9, -1.6), (9, 1.6)] { shape.addPath(oval(x, y, 2.4, 2.4)) }
-        bone.stroke(shape, with: .color(dogInk), lineWidth: 2.4)
-        bone.fill(shape, with: .color(boneCream))
+    if dog {
+        if p.zzz > 0.02 {
+            var bone = body
+            bone.opacity = clamp01(p.zzz) * (1 - p.wave)
+            bone.translateBy(x: 50, y: 79)
+            var shape = Path(roundedRect: CGRect(x: -9.5, y: -1.8, width: 19, height: 3.6), cornerRadius: 1.2)
+            for (x, y): (CGFloat, CGFloat) in [(-9, -1.6), (-9, 1.6), (9, -1.6), (9, 1.6)] { shape.addPath(oval(x, y, 2.4, 2.4)) }
+            bone.stroke(shape, with: .color(dogInk), lineWidth: 2.4)
+            bone.fill(shape, with: .color(boneCream))
+        }
     } else if p.tablet < 0.98 && !cat {
         var acorn = body
         acorn.opacity = (1 - p.tablet) * (1 - p.wave)
@@ -3033,7 +3042,7 @@ struct MascotView: View {
     @State private var blend = MoodBlend()
     var body: some View {
         let quotas = (store.quotas.isEmpty ? placeholderQuotas : store.quotas).filter { $0.id == "five_hour" || $0.id == "seven_day" }
-        let mood = mascotMood(store.sessions, now: store.now)
+        let mood = store.forcedMood ?? mascotMood(store.sessions, now: store.now)
         let side = mascotDisk + 2 * (7 + CGFloat(max(quotas.count, 1) - 1) * ringStep + ringWidth / 2 + ringMargin)
         VStack(spacing: 6) {
             ZStack {
@@ -3241,6 +3250,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         display.addItem(withTitle: city.isEmpty ? t("Météo…", "Weather…") : t("Météo : ", "Weather: ") + city + found + "…",
                         action: #selector(pickWeatherCity), keyEquivalent: "")
         menu.addItem(withTitle: t("Affichage", "Display"), action: nil, keyEquivalent: "").submenu = display
+        if store.mascot {
+            let animation = NSMenu()
+            let auto = animation.addItem(withTitle: "Auto", action: #selector(pickAnimation(_:)), keyEquivalent: "")
+            auto.state = store.forcedMood == nil ? .on : .off
+            animation.addItem(.separator())
+            for m in Mood.allCases {
+                let item = animation.addItem(withTitle: moodLabel(m).prefix(1).uppercased() + moodLabel(m).dropFirst(), action: #selector(pickAnimation(_:)), keyEquivalent: "")
+                item.representedObject = m.rawValue
+                item.state = store.forcedMood == m ? .on : .off
+            }
+            menu.addItem(withTitle: "Animation", action: nil, keyEquivalent: "").submenu = animation
+        }
         menu.addItem(withTitle: t("Rafraîchir les quotas", "Refresh quotas"), action: #selector(refreshQuota), keyEquivalent: "")
         updateItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
         refreshUpdateItem()
@@ -3322,6 +3343,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildMenu()
         updateStatusTitle(store.quotas)
         tick()
+    }
+
+    @objc func pickAnimation(_ sender: NSMenuItem) {
+        store.forcedMood = (sender.representedObject as? String).flatMap(Mood.init(rawValue:))
+        buildMenu()
     }
 
     @objc func pickDisplay(_ sender: NSMenuItem) {

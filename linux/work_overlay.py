@@ -1142,13 +1142,13 @@ def has_pycairo():
 
 
 def mascot_mood(sessions, now):
-    """Alert when a session waits on us (shown in orange), even if another one works; then working, then asleep after 10 min of calm.
+    """Alert when a session waits on us (shown in orange), even if another one works; then working, then asleep after 3 min of calm.
     A session without a status ("?") counts as resting: nothing says that it waits on us."""
     if any(s["status"] not in ("idle", "busy", "?") for s in sessions):
         return "alert"
     if any(s["status"] == "busy" for s in sessions):
         return "working"
-    if any(now - s["updated"] < 600 for s in sessions):
+    if any(now - s["updated"] < 180 for s in sessions):
         return "idle"
     return "sleeping"
 
@@ -1158,6 +1158,9 @@ def mascot_click_target(sessions):
     on us, else the first one working; None when all rest, and the click shows the menu."""
     return (next((s for s in sessions if s["status"] not in ("idle", "busy", "?")), None)
             or next((s for s in sessions if s["status"] == "busy"), None))
+
+
+MOODS = ("working", "alert", "idle", "sleeping")
 
 
 def mood_label(mood):
@@ -1534,6 +1537,9 @@ def draw_mascot(cr, size, p, t, dog=False, weather=None, cat=False):
     """The chipmunk of the logo (or Telula, the dog, or Shuby, the cat), seen from the front, drawn in a 100 × 100 box and moved by the clock."""
     import cairo
 
+    if dog or cat:
+        # The dog's ball and the cat's yarn only show while a session works: at rest, their paws are empty.
+        p = {**p, "tablet": p["tablet"] * p["code"]}
     with Saved(cr):
         cr.scale(size / 100, size / 100)
         gradient = cairo.RadialGradient(50, 38, 0, 50, 38, 62)
@@ -2663,15 +2669,16 @@ def draw_held(cr, p, t, dog):
                     r1 = r0 + 2.5 * (1 - k)
                     poly(cr, [(9 + r0 * math.cos(a), -6 + r0 * math.sin(a)), (9 + r1 * math.cos(a), -6 + r1 * math.sin(a))])
                     stroke(cr, hex_rgb(0xFFE27A), 1.1, 1 - k)
-    if p["tablet"] < 0.98 and dog:
-        with Faded(cr, (1 - p["tablet"]) * (1 - p["wave"])), Saved(cr):
-            cr.translate(50, 79)
-            for color, width in ((DOG_INK, 2.4), (BONE, 0)):
-                for x, y in ((-9, -1.6), (-9, 1.6), (9, -1.6), (9, 1.6)):
-                    oval(cr, x, y, 2.4, 2.4)
+    if dog:
+        if p["zzz"] > 0.02:
+            with Faded(cr, clamp01(p["zzz"]) * (1 - p["wave"])), Saved(cr):
+                cr.translate(50, 79)
+                for color, width in ((DOG_INK, 2.4), (BONE, 0)):
+                    for x, y in ((-9, -1.6), (-9, 1.6), (9, -1.6), (9, 1.6)):
+                        oval(cr, x, y, 2.4, 2.4)
+                        stroke(cr, color, width) if width else fill(cr, color)
+                    rounded(cr, -9.5, -1.8, 19, 3.6, 1.2)
                     stroke(cr, color, width) if width else fill(cr, color)
-                rounded(cr, -9.5, -1.8, 19, 3.6, 1.2)
-                stroke(cr, color, width) if width else fill(cr, color)
     elif p["tablet"] < 0.98:
         with Faded(cr, (1 - p["tablet"]) * (1 - p["wave"])):
             oval(cr, 50, 79, 4.6, 5.4)
@@ -2826,10 +2833,11 @@ def dump():
     assert [s["pid"] for s in idle_sessions([{"pid": 1, "status": "idle", "updated": 0}, {"pid": 2, "status": "busy", "updated": 0},
                                              {"pid": 3, "status": "idle", "updated": 3000}], 4000)] == [1]
     assert [mascot_mood(rows, 4000) for rows in ([{"status": "busy", "updated": 0}, {"status": "idle", "updated": 3900}],
-                                                [{"status": "?", "updated": 0}], [{"status": "idle", "updated": 3500}], [],
+                                                [{"status": "?", "updated": 0}], [{"status": "idle", "updated": 3900}], [{"status": "idle", "updated": 3700}],
                                                 [{"status": "busy", "updated": 0}, {"status": "waiting", "updated": 0}],
                                                 [{"status": "busy", "updated": 0}, {"status": "?", "updated": 0}])] == [
         "working", "sleeping", "idle", "sleeping", "alert", "working"]
+    assert mascot_mood([], 4000) == "sleeping"
     assert [(mascot_click_target([{"pid": i, "status": st} for i, st in enumerate(rows)]) or {}).get("pid")
             for rows in (["idle", "busy", "waiting", "busy"], ["idle", "busy", "busy"], ["idle", "?"])] == [2, 1, None]
     ts = lambda s: datetime.strptime(s, "%Y-%m-%d %H:%M").timestamp()
@@ -3145,6 +3153,15 @@ def run_gui():
             item.set_sensitive(has_pycairo())
             item.connect("activate", lambda _i: GLib.idle_add(self.pick_weather_city))
             displays.append(item)
+            animations = Gtk.Menu()
+            for i, (label, mood) in enumerate((("Auto", None), *((mood_label(m).capitalize(), m) for m in MOODS))):
+                if i == 1:
+                    animations.append(Gtk.SeparatorMenuItem())
+                item = Gtk.CheckMenuItem(label=label)
+                item.set_draw_as_radio(True)
+                item.set_active(mood == self.forced_mood())
+                item.connect("activate", lambda _i, mood=mood: GLib.idle_add(self.pick_mood, mood))
+                animations.append(item)
             targets = Gtk.Menu()
             for target in self.targets:
                 item = Gtk.CheckMenuItem(label=launch_target_label(target))
@@ -3168,6 +3185,7 @@ def run_gui():
             entries = [(tr("Afficher / masquer", "Show / hide"), self.toggle_visible)] if with_toggle else []
             entries += [(tr("Réduire / déplier", "Collapse / expand"), self.toggle_collapsed),
                         (tr("Affichage", "Display"), displays),
+                        *(((tr("Animation", "Animation"), animations),) if self.mascot() else ()),
                         (tr("Rafraîchir les quotas", "Refresh quotas"), self.refresh_quota),
                         (tr("Vérifier les mises à jour", "Check for updates"), self.update_from_github),
                         (tr("Lancer au démarrage", "Launch at login"), self.toggle_autostart, "check"),
@@ -3247,6 +3265,21 @@ def run_gui():
 
         def mascot(self):
             return self.display() != "panel"
+
+        def forced_mood(self):
+            """The animation picked in the menu, None for "auto": the one the sessions give."""
+            mood = self.config.get("mood")
+            return mood if mood in MOODS else None
+
+        def mood(self):
+            return self.forced_mood() or mascot_mood(self.sessions, time.time())
+
+        def pick_mood(self, mood):
+            if mood != self.forced_mood():
+                self.config["mood"] = mood
+                self.save_config()
+                self.rebuild_menus()
+            return False
 
         def pick_display(self, display):
             self.next_weather = 0
@@ -4144,7 +4177,7 @@ def run_gui():
         def draw_mascot(self, area, cr):
             t = time.monotonic()
             quotas = self.mascot_quotas()
-            pose = self.blend.pose(mascot_mood(self.sessions, time.time()), t)
+            pose = self.blend.pose(self.mood(), t)
             side = mascot_side(len(quotas))
             window = area.get_window()
             pointer = Gdk.Display.get_default().get_default_seat().get_pointer()
@@ -4157,7 +4190,7 @@ def run_gui():
 
         def mascot_tooltip(self, now):
             name = {"telula": "Telula", "shuby": "Shuby"}.get(self.display()) or tr("Tamia", "Chipmunk")
-            lines = [name + tr(" : ", ": ") + mood_label(mascot_mood(self.sessions, now))]
+            lines = [name + tr(" : ", ": ") + mood_label(self.mood())]
             if self.weather_missing:
                 lines.append(tr("Météo : ville introuvable (", "Weather: city not found (") + self.weather_missing + ")")
             if self.weather:
