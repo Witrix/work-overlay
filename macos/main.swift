@@ -1518,6 +1518,52 @@ final class MoodBlend {
     }
 }
 
+func bezier(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint, _ u: Double) -> CGPoint {
+    let v = 1 - u
+    return CGPoint(x: v * v * v * a.x + 3 * v * v * u * b.x + 3 * v * u * u * c.x + u * u * u * d.x,
+                   y: v * v * v * a.y + 3 * v * v * u * b.y + 3 * v * u * u * c.y + u * u * u * d.y)
+}
+
+// The tail's centre line, from its root behind the body to the curled tip, bent more toward the tip.
+func tailSpine(_ p: Pose) -> [CGPoint] {
+    let root = CGPoint(x: 44, y: 92)
+    let n = 56
+    return (0...n).map { i in
+        let s = Double(i) / Double(n)
+        let q = s < 0.5
+            ? bezier(root, CGPoint(x: 31, y: 92), CGPoint(x: 23, y: 81), CGPoint(x: 23, y: 67), s * 2)
+            : bezier(CGPoint(x: 23, y: 67), CGPoint(x: 23, y: 57), CGPoint(x: 19, y: 50), CGPoint(x: 13, y: 47), s * 2 - 1)
+        let a = (p.tailBase + (p.tailTip - p.tailBase) * s) * .pi / 180
+        let dx = q.x - root.x, dy = q.y - root.y
+        return CGPoint(x: root.x + dx * cos(a) - dy * sin(a), y: root.y + dx * sin(a) + dy * cos(a))
+    }
+}
+
+// A band of the tail around its centre line: k = 1 is the whole tail, smaller k the stripes inside.
+func tailBand(_ spine: [CGPoint], _ k: Double) -> Path {
+    var left: [CGPoint] = [], right: [CGPoint] = []
+    var tangent = 0.0
+    for i in spine.indices {
+        let s = Double(i) / Double(spine.count - 1)
+        let a = spine[max(0, i - 1)], b = spine[min(spine.count - 1, i + 1)]
+        let tx = b.x - a.x, ty = b.y - a.y, l = max(0.001, hypot(tx, ty))
+        tangent = atan2(ty, tx)
+        let w = k * (3 + 5 * sin(.pi * pow(s, 0.6)))
+        left.append(CGPoint(x: spine[i].x - ty / l * w, y: spine[i].y + tx / l * w))
+        right.append(CGPoint(x: spine[i].x + ty / l * w, y: spine[i].y - tx / l * w))
+    }
+    let tip = spine[spine.count - 1], r = k * 3
+    var path = Path()
+    path.addLines(left)
+    for j in 1..<12 {
+        let phi = tangent + .pi / 2 - .pi * Double(j) / 12
+        path.addLine(to: CGPoint(x: tip.x + r * cos(phi), y: tip.y + r * sin(phi)))
+    }
+    for point in right.reversed() { path.addLine(to: point) }
+    path.closeSubpath()
+    return path
+}
+
 // The chipmunk of the logo, seen from the front, drawn in a 100 × 100 box and moved by the clock.
 func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) {
     var ctx = base
@@ -1564,31 +1610,10 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     body.scaleBy(x: 1 + p.squash, y: 1 - p.squash)
     body.translateBy(x: -50, y: -100)
 
-    let tailRoot = CGPoint(x: 40, y: 80)
-    func bend(_ x: Double, _ y: Double) -> CGPoint {
-        let x = x - 6
-        let a = (p.tailBase + (p.tailTip - p.tailBase) * clamp01((78 - y) / 58)) * .pi / 180
-        let dx = x - tailRoot.x, dy = y - tailRoot.y
-        return CGPoint(x: tailRoot.x + dx * cos(a) - dy * sin(a), y: tailRoot.y + dx * sin(a) + dy * cos(a))
-    }
-    var tp = Path()
-    tp.move(to: bend(42, 82))
-    tp.addCurve(to: bend(14, 58), control1: bend(26, 86), control2: bend(12, 72))
-    tp.addCurve(to: bend(22, 20), control1: bend(14, 42), control2: bend(8, 26))
-    tp.addCurve(to: bend(40, 26), control1: bend(30, 14), control2: bend(40, 18))
-    tp.addCurve(to: bend(30, 44), control1: bend(34, 30), control2: bend(28, 36))
-    tp.addCurve(to: bend(48, 70), control1: bend(32, 56), control2: bend(40, 64))
-    tp.closeSubpath()
-    inked(body, tp, furOrange, 2.2)
-    streak(body, Path {
-        $0.move(to: bend(40, 75))
-        $0.addCurve(to: bend(21, 50), control1: bend(28, 74), control2: bend(20, 64))
-        $0.addCurve(to: bend(27, 24), control1: bend(21, 38), control2: bend(19, 28))
-    }, furDark, 4.5)
-    streak(body, Path {
-        $0.move(to: bend(34, 80))
-        $0.addCurve(to: bend(16, 54), control1: bend(22, 78), control2: bend(15, 66))
-    }, furCream, 2)
+    let spine = tailSpine(p)
+    inked(body, tailBand(spine, 1), furOrange, 2)
+    body.fill(tailBand(spine, 0.66), with: .color(furDark))
+    body.fill(tailBand(spine, 0.34), with: .color(furOrange))
 
     inked(body, oval(50, 88, 24, 23), furOrange)
     body.fill(oval(50, 90, 13.5, 17), with: .color(furCream))
