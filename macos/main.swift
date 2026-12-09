@@ -208,6 +208,9 @@ final class Store: ObservableObject {
     @Published var collapsed = UserDefaults.standard.bool(forKey: "collapsed") {
         didSet { UserDefaults.standard.set(collapsed, forKey: "collapsed") }
     }
+    @Published var mascot = UserDefaults.standard.string(forKey: "display") == "mascot" {
+        didSet { UserDefaults.standard.set(mascot ? "mascot" : "panel", forKey: "display") }
+    }
     @Published var now = Date()
     @Published var caffeinated = false
     @Published var language = english
@@ -1317,6 +1320,297 @@ struct OverlayView: View {
     }
 }
 
+enum Mood: Equatable { case working, alert, idle, sleeping }
+
+// Working when a session is busy, alert when one waits on something else, asleep after 10 min of calm.
+func mascotMood(_ sessions: [SessionRow], now: Date) -> Mood {
+    if sessions.contains(where: { $0.status == "busy" }) { return .working }
+    if sessions.contains(where: { $0.status != "idle" }) { return .alert }
+    if sessions.contains(where: { now.timeIntervalSince($0.updated) < 600 }) { return .idle }
+    return .sleeping
+}
+
+func moodLabel(_ m: Mood) -> String {
+    switch m {
+    case .working: return t("travaille", "working")
+    case .alert: return t("attend quelque chose", "waiting for something")
+    case .idle: return t("au repos", "resting")
+    case .sleeping: return t("dort", "asleep")
+    }
+}
+
+func rgb(_ hex: UInt32) -> Color {
+    Color(red: Double(hex >> 16 & 0xff) / 255, green: Double(hex >> 8 & 0xff) / 255, blue: Double(hex & 0xff) / 255)
+}
+
+let furOrange = rgb(0xD9823B), furDark = rgb(0x7B3F1E), furCream = rgb(0xF6DFB8), inkBlue = rgb(0x1B2230)
+let earPink = rgb(0xEFA77A), screenCyan = rgb(0x45D4FF)
+
+func oval(_ cx: CGFloat, _ cy: CGFloat, _ rx: CGFloat, _ ry: CGFloat) -> Path {
+    Path(ellipseIn: CGRect(x: cx - rx, y: cy - ry, width: 2 * rx, height: 2 * ry))
+}
+
+func inked(_ ctx: GraphicsContext, _ p: Path, _ fill: Color, _ line: CGFloat = 2) {
+    ctx.fill(p, with: .color(fill))
+    ctx.stroke(p, with: .color(inkBlue), style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+}
+
+func streak(_ ctx: GraphicsContext, _ p: Path, _ color: Color, _ width: CGFloat) {
+    ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round))
+}
+
+func rotated(_ ctx: GraphicsContext, _ deg: Double, around p: CGPoint) -> GraphicsContext {
+    var c = ctx
+    c.translateBy(x: p.x, y: p.y)
+    c.rotate(by: .degrees(deg))
+    c.translateBy(x: -p.x, y: -p.y)
+    return c
+}
+
+// The chipmunk of the logo, drawn in a 100 × 100 box and moved by the clock.
+func drawMascot(_ base: GraphicsContext, size: CGSize, mood: Mood, t: Double) {
+    var ctx = base
+    ctx.scaleBy(x: size.width / 100, y: size.height / 100)
+    let disk = Path(ellipseIn: CGRect(x: 0, y: 0, width: 100, height: 100))
+    ctx.fill(disk, with: .radialGradient(Gradient(colors: [rgb(0x252C3B), rgb(0x12151B)]),
+                                         center: CGPoint(x: 50, y: 38), startRadius: 0, endRadius: 62))
+    var scene = ctx
+    scene.clip(to: disk)
+
+    let working = mood == .working, sleeping = mood == .sleeping
+    scene.stroke(Path(roundedRect: CGRect(x: 26, y: 12, width: 56, height: 38), cornerRadius: 4),
+                 with: .color(screenCyan.opacity(working ? 0.4 : 0.22)), lineWidth: 1.5)
+    for i in 0..<3 { scene.fill(oval(70 + CGFloat(i) * 4, 17, 1.1, 1.1), with: .color(screenCyan.opacity(0.4))) }
+    for (i, w) in [14.0, 9, 11].enumerated() {
+        let y = 24 + CGFloat(i) * 5
+        streak(scene, Path { $0.move(to: CGPoint(x: 31, y: y)); $0.addLine(to: CGPoint(x: 31 + w, y: y)) },
+               screenCyan.opacity(working ? 0.25 + 0.2 * sin(t * 3 + Double(i)) : 0.14), 1.6)
+    }
+
+    let breathe = sin(t * (sleeping ? 1.4 : 2.4))
+    let bob = working ? -abs(sin(t * 5)) * 1.4 : breathe * 0.7
+    let tailSway: Double = working ? 9 * sin(t * 7) : mood == .alert ? 7 * sin(t * 11) : sleeping ? 2 * sin(t) : 5 * sin(t * 1.8)
+    let tilt: Double = working ? 5 + 1.5 * sin(t * 3) : mood == .alert ? -7 : sleeping ? 12 : 2 * sin(t * 0.7)
+    let phase = t.truncatingRemainder(dividingBy: 3.7)
+    let open: CGFloat = sleeping ? 0 : phase < 0.16 ? CGFloat(abs(phase - 0.08) / 0.08) : 1
+
+    var body = scene
+    body.translateBy(x: 0, y: bob)
+
+    let tail = rotated(body, tailSway, around: CGPoint(x: 42, y: 78))
+    var tp = Path()
+    tp.move(to: CGPoint(x: 42, y: 82))
+    tp.addCurve(to: CGPoint(x: 14, y: 58), control1: CGPoint(x: 26, y: 86), control2: CGPoint(x: 12, y: 72))
+    tp.addCurve(to: CGPoint(x: 22, y: 20), control1: CGPoint(x: 14, y: 42), control2: CGPoint(x: 8, y: 26))
+    tp.addCurve(to: CGPoint(x: 40, y: 26), control1: CGPoint(x: 30, y: 14), control2: CGPoint(x: 40, y: 18))
+    tp.addCurve(to: CGPoint(x: 30, y: 44), control1: CGPoint(x: 34, y: 30), control2: CGPoint(x: 28, y: 36))
+    tp.addCurve(to: CGPoint(x: 48, y: 70), control1: CGPoint(x: 32, y: 56), control2: CGPoint(x: 40, y: 64))
+    tp.closeSubpath()
+    inked(tail, tp, furOrange, 2.2)
+    streak(tail, Path {
+        $0.move(to: CGPoint(x: 40, y: 75))
+        $0.addCurve(to: CGPoint(x: 21, y: 50), control1: CGPoint(x: 28, y: 74), control2: CGPoint(x: 20, y: 64))
+        $0.addCurve(to: CGPoint(x: 27, y: 24), control1: CGPoint(x: 21, y: 38), control2: CGPoint(x: 19, y: 28))
+    }, furDark, 4.5)
+    streak(tail, Path {
+        $0.move(to: CGPoint(x: 34, y: 80))
+        $0.addCurve(to: CGPoint(x: 16, y: 54), control1: CGPoint(x: 22, y: 78), control2: CGPoint(x: 15, y: 66))
+    }, furCream, 2)
+
+    inked(body, oval(55, 84, 23, 22 + CGFloat(breathe) * 0.5), furOrange)
+    streak(body, Path { $0.move(to: CGPoint(x: 37, y: 72)); $0.addQuadCurve(to: CGPoint(x: 39, y: 98), control: CGPoint(x: 33, y: 85)) }, furDark, 3.5)
+    streak(body, Path { $0.move(to: CGPoint(x: 41, y: 70)); $0.addQuadCurve(to: CGPoint(x: 43, y: 98), control: CGPoint(x: 38, y: 84)) }, furCream, 2.5)
+    body.fill(oval(63, 86, 12, 16), with: .color(furCream))
+
+    let head = rotated(body, tilt, around: CGPoint(x: 54, y: 64))
+    let earWiggle = mood == .alert ? 6 * sin(t * 14) : 0
+    var backEar = rotated(head, -22, around: CGPoint(x: 45, y: 31))
+    inked(backEar, oval(45, 31, 5, 7.5), furDark, 1.8)
+    backEar = rotated(head, 14 + earWiggle, around: CGPoint(x: 61, y: 29))
+    inked(backEar, oval(61, 29, 5.5, 8), furOrange, 1.8)
+    backEar.fill(oval(61, 30, 2.8, 5), with: .color(earPink))
+
+    inked(head, oval(56, 47, 20, 18), furOrange)
+    streak(head, Path { $0.move(to: CGPoint(x: 40, y: 42)); $0.addQuadCurve(to: CGPoint(x: 68, y: 38), control: CGPoint(x: 52, y: 31)) }, furDark, 3.5)
+    streak(head, Path { $0.move(to: CGPoint(x: 42, y: 48)); $0.addQuadCurve(to: CGPoint(x: 61, y: 46), control: CGPoint(x: 51, y: 41)) }, furCream, 3)
+    inked(head, oval(62, 55, 12, 8.5 + (working ? 0.4 * CGFloat(sin(t * 9)) : 0)), furCream, 1.4)
+    inked(head, oval(72, 49, 7.5, 6), furCream, 1.4)
+    head.fill(oval(78.5, 46.5, 2.6, 2), with: .color(inkBlue))
+    streak(head, Path { $0.move(to: CGPoint(x: 69, y: 54)); $0.addQuadCurve(to: CGPoint(x: 75, y: 53), control: CGPoint(x: 72, y: 57)) }, inkBlue, 1.2)
+    let look: CGFloat = working ? 0.7 : 0
+    if open > 0.2 {
+        head.fill(oval(63.5 + look, 43 + look, 3.3, 3.9 * open), with: .color(inkBlue))
+        if open > 0.6 { head.fill(oval(64.6 + look, 41.6 + look, 1.1, 1.1), with: .color(.white)) }
+    } else {
+        streak(head, Path { $0.move(to: CGPoint(x: 60, y: 43.5)); $0.addQuadCurve(to: CGPoint(x: 67, y: 43.5), control: CGPoint(x: 63.5, y: 46.5)) }, inkBlue, 1.4)
+    }
+
+    if sleeping {
+        inked(body, oval(58, 72, 3.5, 3), furOrange, 1.4)
+        inked(body, oval(66, 73, 3.5, 3), furOrange, 1.4)
+        for i in 0..<3 {
+            let p = (t * 0.35 + Double(i) / 3).truncatingRemainder(dividingBy: 1)
+            scene.draw(Text("z").font(.system(size: 6 + 5 * p, weight: .heavy, design: .rounded)).foregroundColor(.white.opacity(0.85 * sin(p * .pi))),
+                       at: CGPoint(x: 80 + 8 * p, y: 34 - 22 * p))
+        }
+        return
+    }
+
+    var tablet = body
+    tablet.translateBy(x: 69, y: 77)
+    tablet.rotate(by: .degrees(-14))
+    let glow = working ? 0.6 + 0.4 * sin(t * 4) : 0.25
+    let frame = Path(roundedRect: CGRect(x: -13, y: -9, width: 26, height: 18), cornerRadius: 3)
+    var halo = tablet
+    halo.addFilter(.blur(radius: 3))
+    halo.fill(frame, with: .color(screenCyan.opacity(0.5 * glow)))
+    tablet.fill(frame, with: .linearGradient(Gradient(colors: [rgb(0x2B5A86), rgb(0x16304A)]), startPoint: CGPoint(x: 0, y: -9), endPoint: CGPoint(x: 0, y: 9)))
+    tablet.stroke(frame, with: .color(screenCyan.opacity(0.5 + 0.5 * glow)), lineWidth: 1.4)
+    streak(tablet, Path { $0.move(to: CGPoint(x: -9, y: -5)); $0.addLine(to: CGPoint(x: -4, y: -5)) }, screenCyan.opacity(0.6), 1.2)
+    var chart = Path()
+    chart.addLines([CGPoint(x: -9, y: 5), CGPoint(x: -4, y: 0), CGPoint(x: -1, y: 3), CGPoint(x: 4, y: -3), CGPoint(x: 9, y: -6)])
+    let drawn = working ? min(1, (t * 0.7).truncatingRemainder(dividingBy: 1.4)) : 1
+    streak(tablet, chart.trimmedPath(from: 0, to: drawn), screenCyan, 1.5)
+    let tap = working ? 1.3 * sin(t * 14) : 0
+    inked(tablet, oval(-12, 1 + tap, 3.2, 4), furOrange, 1.4)
+    inked(tablet, oval(12, -2 - tap, 3.2, 4), furOrange, 1.4)
+
+    if mood == .alert {
+        let y = 21 - abs(sin(t * 6)) * 2
+        scene.fill(oval(77, y, 7, 7), with: .color(.orange))
+        scene.draw(Text("!").font(.system(size: 10, weight: .black, design: .rounded)).foregroundColor(.white), at: CGPoint(x: 77, y: y))
+    }
+}
+
+let mascotDisk: CGFloat = 104
+let ringWidth: CGFloat = 5
+let ringStep: CGFloat = 10
+// The rings leave a gap at the bottom, where each one shows its percentage.
+let ringGap: Double = 70
+let ringArc = (360 - ringGap) / 360
+
+final class MascotHandleView: NSView {
+    var onClick: () -> Void = {}
+    private var start: NSPoint?
+    private var origin = NSPoint.zero
+    private var moved = false
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        start = NSEvent.mouseLocation
+        origin = window?.frame.origin ?? .zero
+        moved = false
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let start, let window else { return }
+        let p = NSEvent.mouseLocation
+        if !moved, hypot(p.x - start.x, p.y - start.y) < 3 { return }
+        moved = true
+        window.setFrameOrigin(NSPoint(x: origin.x + p.x - start.x, y: origin.y + p.y - start.y))
+    }
+    override func mouseUp(with event: NSEvent) {
+        if start != nil, !moved { onClick() }
+        start = nil
+    }
+    override func rightMouseDown(with event: NSEvent) { onClick() }
+}
+
+struct MascotHandle: NSViewRepresentable {
+    let tooltip: String
+    let onClick: () -> Void
+    func makeNSView(context: Context) -> MascotHandleView { MascotHandleView() }
+    func updateNSView(_ v: MascotHandleView, context: Context) {
+        v.toolTip = tooltip
+        v.onClick = onClick
+    }
+}
+
+struct MascotView: View {
+    @ObservedObject var store: Store
+    var body: some View {
+        let quotas = Array((store.quotas.isEmpty ? placeholderQuotas : store.quotas).prefix(4))
+        let mood = mascotMood(store.sessions, now: store.now)
+        let busy = store.sessions.filter { $0.status == "busy" }.count
+        let side = mascotDisk + 2 * (7 + CGFloat(max(quotas.count, 1) - 1) * ringStep + ringWidth / 2 + 4)
+        let working = store.sessions.filter { $0.status == "busy" }
+        VStack(spacing: 6) {
+            ZStack {
+                Circle().fill(Color.black.opacity(0.45))
+                ForEach(Array(quotas.enumerated()), id: \.element.id) { i, q in
+                    let r = mascotDisk / 2 + 7 + CGFloat(i) * ringStep
+                    Circle().trim(from: 0, to: ringArc)
+                        .stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+                        .rotationEffect(.degrees(90 + ringGap / 2))
+                        .frame(width: 2 * r, height: 2 * r)
+                    if q.pct > 0 {
+                        Circle().trim(from: 0, to: ringArc * min(1, q.pct / 100))
+                            .stroke(quotaColor(q.pct), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+                            .rotationEffect(.degrees(90 + ringGap / 2))
+                            .frame(width: 2 * r, height: 2 * r)
+                            .animation(.easeInOut(duration: 0.6), value: q.pct)
+                    }
+                    Text(q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %")
+                        .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
+                        .foregroundStyle(q.pct < 0 ? Color.secondary : quotaColor(q.pct))
+                        .fixedSize()
+                        .offset(y: r)
+                }
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
+                    Canvas { ctx, size in drawMascot(ctx, size: size, mood: mood, t: tl.date.timeIntervalSinceReferenceDate) }
+                }
+                .frame(width: mascotDisk, height: mascotDisk)
+                if busy > 0 {
+                    Text("\(busy)").font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(Color.white)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(Circle().fill(Color.green))
+                        .overlay(Circle().stroke(Color.black.opacity(0.5), lineWidth: 1.5))
+                        .offset(x: side / 2 - 16, y: -side / 2 + 16)
+                }
+                if store.caffeinated {
+                    Image(systemName: "cup.and.saucer.fill").font(.system(size: 10)).foregroundStyle(Color.orange)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.black.opacity(0.7)))
+                        .offset(x: -side / 2 + 16, y: -side / 2 + 16)
+                }
+            }
+            .frame(width: side, height: side)
+            .allowsHitTesting(false)
+            .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
+            if !working.isEmpty {
+                VStack(spacing: 4) {
+                    ForEach(working.prefix(compactSessions)) { SessionLine(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
+                    if working.count > compactSessions {
+                        let more = working.count - compactSessions
+                        Text("+ \(more) session\(more > 1 ? "s" : "")").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(6)
+                .frame(width: 280)
+                .background(VisualEffect())
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12)))
+            }
+        }
+        .id(store.language)
+        .padding(4)
+    }
+
+    func mascotTooltip(mood: Mood, quotas: [QuotaRow]) -> String {
+        var lines = [t("Tamia", "Chipmunk") + t(" : ", ": ") + moodLabel(mood)]
+        lines += quotas.filter { $0.pct >= 0 }.map { "\(quotaLabel($0))\(t(" :", ":")) \(Int($0.pct.rounded())) % \(fmtReset($0.resetsAt, store.now))" }
+        lines += store.sessions.prefix(6).map { "\($0.project) — \(statusLabel($0.status))" + ($0.title.isEmpty ? "" : " — " + shorten($0.title, 50)) }
+        lines.append(t("Clic : menu · glisser pour déplacer", "Click: menu · drag to move"))
+        return lines.joined(separator: "\n")
+    }
+}
+
+struct RootView: View {
+    @ObservedObject var store: Store
+    var body: some View {
+        if store.mascot { MascotView(store: store) } else { OverlayView(store: store) }
+    }
+}
+
 final class FirstMouseHostingView<C: View>: NSHostingView<C> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
@@ -1348,7 +1642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     let store = Store()
     var panel: NSPanel!
-    var hosting: FirstMouseHostingView<OverlayView>!
+    var hosting: FirstMouseHostingView<RootView>!
     var statusItem: NSStatusItem!
     let queue = DispatchQueue(label: "work-overlay.scan")
     let ledger = Ledger()
@@ -1364,7 +1658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var updating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        hosting = FirstMouseHostingView(rootView: OverlayView(store: store))
+        hosting = FirstMouseHostingView(rootView: RootView(store: store))
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 200),
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
@@ -1405,6 +1699,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clickThroughItem = menu.addItem(withTitle: t("Clics traversants", "Click-through"), action: #selector(toggleClickThrough), keyEquivalent: "")
         clickThroughItem.state = panel.ignoresMouseEvents ? .on : .off
         menu.addItem(withTitle: t("Réduire / déplier", "Collapse / expand"), action: #selector(toggleCollapsed), keyEquivalent: "")
+        let display = NSMenu()
+        for (title, mascot) in [(t("Panneau", "Panel"), false), (t("Tamia", "Chipmunk"), true)] {
+            let item = display.addItem(withTitle: title, action: #selector(pickDisplay(_:)), keyEquivalent: "")
+            item.tag = mascot ? 1 : 0
+            item.state = store.mascot == mascot ? .on : .off
+        }
+        menu.addItem(withTitle: t("Affichage", "Display"), action: nil, keyEquivalent: "").submenu = display
         menu.addItem(withTitle: t("Rafraîchir les quotas", "Refresh quotas"), action: #selector(refreshQuota), keyEquivalent: "")
         updateItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
         refreshUpdateItem()
@@ -1465,6 +1766,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildMenu()
         updateStatusTitle(store.quotas)
         tick()
+    }
+
+    @objc func pickDisplay(_ sender: NSMenuItem) {
+        store.mascot = sender.tag == 1
+        buildMenu()
+        relayout()
     }
 
     @objc func clearDefaultFolder() {
@@ -2058,10 +2365,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let size = self.hosting.fittingSize
             var f = self.panel.frame
             guard abs(f.height - size.height) > 0.5 || abs(f.width - size.width) > 0.5 else { return }
-            let top = f.maxY
+            let top = f.maxY, right = f.maxX
             f.size = size
             f.origin.y = top - size.height
+            f.origin.x = right - size.width
             self.panel.setFrame(f, display: true)
+            self.panel.invalidateShadow()
         }
     }
 
@@ -2147,6 +2456,12 @@ if CommandLine.arguments.contains("--dump") {
     precondition(parseGitInfo(status: "# branch.oid abc1234def\n# branch.head (detached)\n", shortstat: " 1 file changed, 1 insertion(+)\n")
         == GitInfo(branch: "abc1234", files: 0, added: 1, removed: 0))
     precondition(parseGitInfo(status: "fatal: not a git repository", shortstat: "") == nil && fmtFiles(1) == "1 fichier" && fmtFiles(4) == "4 fichiers")
+    let mood = { (rows: [(String, TimeInterval)]) in
+        mascotMood(rows.map { SessionRow(id: "", name: "", project: "p", status: $0.0, title: "", activity: "", updated: Date(timeIntervalSinceNow: -$0.1),
+                                         tokens5h: 0, pid: 1, agents: [], cwd: "/", sessionId: "", inExtension: false, git: nil) }, now: Date())
+    }
+    precondition(mood([("idle", 10), ("busy", 9000)]) == .working && mood([("idle", 10), ("?", 10)]) == .alert)
+    precondition(mood([("idle", 60)]) == .idle && mood([("idle", 4000)]) == .sleeping && mood([]) == .sleeping)
     precondition(quotaLevel(79.9) == 0 && quotaLevel(80) == 80 && quotaLevel(96) == 95)
     if CommandLine.arguments.contains("--notify") { notify("Quota Claude : test \"x\"", "80 % utilisés"); sleep(1) }
     print("targets:", availableLaunchTargets().joined(separator: ", "))

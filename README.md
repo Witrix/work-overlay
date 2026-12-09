@@ -99,6 +99,13 @@ that pane opens).
 
 The same menu opens from the `⋯` button in the panel header. It also has:
 
+- **Affichage**: **Panneau** (the default) or **Tamia**, a small round overlay with the chipmunk of
+  the logo, animated by what your sessions do: it types on its tablet while a session works, waves
+  an orange "!" when one waits for something else, rests when they are idle and falls asleep after
+  10 minutes without activity. The quotas circle around it, one ring per quota (the 5-hour session
+  closest to it), each ring open at the bottom with its percentage in the gap; a green badge counts
+  the working sessions. Below it, the sessions at work are listed as in the collapsed panel (the
+  first 3). Hover it for the details, click it for the menu, drag it to move it.
 - **Nouvelle session…**, also the **Nouvelle session** button under the quotas: opens Claude Code in a folder you
   pick, with an optional prompt, an optional Linear issue and an optional branch, like **Lancer un
   skill** below but without a skill.
