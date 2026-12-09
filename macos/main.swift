@@ -661,6 +661,49 @@ func listSkills() -> [(plugin: String, skills: [String])] {
     return out.sorted { $0.plugin < $1.plugin }
 }
 
+// User-scope plugins only, with their version: a project or local install is updated from inside its own project.
+func userPlugins() -> [String: String] {
+    guard let data = try? Data(contentsOf: claudeDir.appendingPathComponent("plugins/installed_plugins.json")),
+          let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let plugins = o["plugins"] as? [String: [[String: Any]]] else { return [:] }
+    var out: [String: String] = [:]
+    for (key, installs) in plugins {
+        if let user = installs.first(where: { $0["scope"] as? String == "user" }) { out[key] = user["version"] as? String ?? "?" }
+    }
+    return out
+}
+
+func lastLine(_ out: String) -> String {
+    shorten(out.split(separator: "\n").last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map(String.init) ?? "", 200)
+}
+
+func pluginsRecap(market: (ok: Bool, out: String), before: [String: String], after: [String: String], failed: [String: String]) -> String {
+    let name = { (key: String) in String(key.split(separator: "@").first ?? "") }
+    var lines = [market.ok ? t("Marketplaces : mises à jour", "Marketplaces: updated")
+                           : t("Marketplaces : échec — ", "Marketplaces: failed — ") + lastLine(market.out)]
+    let keys = before.keys.sorted()
+    let changed = keys.filter { failed[$0] == nil && after[$0] != nil && after[$0] != before[$0] }
+    let same = keys.filter { failed[$0] == nil && !changed.contains($0) }
+    if !changed.isEmpty {
+        lines += ["", t("Mis à jour :", "Updated:")] + changed.map { "  • \(name($0))  \(before[$0]!) → \(after[$0]!)" }
+    }
+    if !same.isEmpty { lines += ["", t("Déjà à jour :", "Already up to date:")] + same.map { "  • \(name($0))  \(before[$0]!)" } }
+    if !failed.isEmpty { lines += ["", t("Échec :", "Failed:")] + failed.keys.sorted().map { "  • \(name($0)) — \(failed[$0]!)" } }
+    if !changed.isEmpty { lines += ["", t("Redémarrez les sessions Claude pour prendre en compte les mises à jour.", "Restart Claude sessions to pick up the updates.")] }
+    return lines.joined(separator: "\n")
+}
+
+func refreshPlugins() -> (ok: Bool, recap: String) {
+    let market = run("/bin/zsh", ["-lc", "claude plugin marketplace update"])
+    let before = userPlugins()
+    var failed: [String: String] = [:]
+    for plugin in before.keys.sorted() {
+        let r = run("/bin/zsh", ["-lc", "claude plugin update \(shq(plugin)) --scope user"])
+        if !r.ok { failed[plugin] = lastLine(r.out) }
+    }
+    return (market.ok && failed.isEmpty, pluginsRecap(market: market, before: before, after: userPlugins(), failed: failed))
+}
+
 func recentProjects() -> [String] {
     var seen = Set<String>()
     return readTail(claudeDir.appendingPathComponent("history.jsonl"), bytes: 400_000).reversed()
@@ -2658,7 +2701,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var clickThroughItem: NSMenuItem!
     var updateItem: NSMenuItem!
     var loginItem: NSMenuItem!
+    var pluginsItem: NSMenuItem!
     var updating = false
+    var refreshingPlugins = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         hosting = FirstMouseHostingView(rootView: RootView(store: store))
@@ -2750,6 +2795,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sub.supermenu?.items.first(where: { $0.submenu === sub })?.submenu = nil
             menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = sub
         }
+        pluginsItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
+        refreshPluginsItem()
         menu.addItem(withTitle: "Worktrees…", action: #selector(manageWorktrees), keyEquivalent: "")
         menu.addItem(withTitle: t("Nettoyer les worktrees…", "Clean up worktrees…"), action: #selector(cleanWorktrees), keyEquivalent: "")
         menu.addItem(.separator())
@@ -2760,6 +2807,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func refreshUpdateItem() {
         updateItem.title = updating ? t("Mise à jour…", "Updating…") : t("Vérifier les mises à jour", "Check for updates")
         updateItem.action = updating ? nil : #selector(updateFromGitHub)
+    }
+
+    func refreshPluginsItem() {
+        pluginsItem.title = refreshingPlugins ? t("Mise à jour des skills…", "Updating skills…") : t("Mettre à jour marketplaces et skills", "Update marketplaces and skills")
+        pluginsItem.action = refreshingPlugins ? nil : #selector(updatePlugins)
+    }
+
+    @objc func updatePlugins() {
+        refreshingPlugins = true
+        refreshPluginsItem()
+        DispatchQueue.global().async {
+            let r = refreshPlugins()
+            DispatchQueue.main.async {
+                self.refreshingPlugins = false
+                self.refreshPluginsItem()
+                self.showAlert(r.ok ? t("Marketplaces et skills", "Marketplaces and skills")
+                                    : t("Marketplaces et skills : erreurs", "Marketplaces and skills: errors"), r.recap)
+            }
+        }
     }
 
     @objc func pickLanguage(_ sender: NSMenuItem) {

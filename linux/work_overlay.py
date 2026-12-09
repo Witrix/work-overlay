@@ -353,6 +353,60 @@ def list_skills():
     return sorted(out)
 
 
+def user_plugins():
+    """{key: version} of user-scope plugins: a project or local install is updated from inside its own project."""
+    try:
+        plugins = json.loads((CLAUDE_DIR / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")).get("plugins", {})
+    except (OSError, ValueError):
+        return {}
+    return {k: next(i for i in installs if i.get("scope") == "user").get("version") or "?"
+            for k, installs in plugins.items() if any(i.get("scope") == "user" for i in installs or [])}
+
+
+def claude_cli(args):
+    """Run in a login shell so `claude` is on the PATH, as in a terminal."""
+    try:
+        r = subprocess.run(["bash", "-lc", "claude " + " ".join(shlex.quote(a) for a in args)],
+                           capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    return r.returncode == 0, r.stdout + r.stderr
+
+
+def last_line(out):
+    return shorten(next((l for l in reversed(out.splitlines()) if l.strip()), ""), 200)
+
+
+def plugins_recap(market_ok, market_out, before, after, failed):
+    name = lambda key: key.split("@")[0]
+    lines = [tr("Marketplaces : mises à jour", "Marketplaces: updated") if market_ok
+             else tr("Marketplaces : échec — ", "Marketplaces: failed — ") + last_line(market_out)]
+    changed = [k for k in sorted(before) if k not in failed and after.get(k) and after[k] != before[k]]
+    same = [k for k in sorted(before) if k not in failed and k not in changed]
+    if changed:
+        lines += ["", tr("Mis à jour :", "Updated:")] + [f"  • {name(k)}  {before[k]} → {after[k]}" for k in changed]
+    if same:
+        lines += ["", tr("Déjà à jour :", "Already up to date:")] + [f"  • {name(k)}  {before[k]}" for k in same]
+    if failed:
+        lines += ["", tr("Échec :", "Failed:")] + [f"  • {name(k)} — {failed[k]}" for k in sorted(failed)]
+    if changed:
+        lines += ["", tr("Redémarrez les sessions Claude pour prendre en compte les mises à jour.", "Restart Claude sessions to pick up the updates.")]
+    return "\n".join(lines)
+
+
+def refresh_plugins(cli=None):
+    """-> (ok, recap) after updating the marketplaces, then each user-scope plugin."""
+    cli = cli or claude_cli
+    market_ok, market_out = cli(["plugin", "marketplace", "update"])
+    before = user_plugins()
+    failed = {}
+    for plugin in sorted(before):
+        ok, out = cli(["plugin", "update", plugin, "--scope", "user"])
+        if not ok:
+            failed[plugin] = last_line(out)
+    return market_ok and not failed, plugins_recap(market_ok, market_out, before, user_plugins(), failed)
+
+
 def recent_projects():
     seen = []
     for o in reversed(read_tail(CLAUDE_DIR / "history.jsonl", 400_000)):
@@ -2366,6 +2420,7 @@ def run_gui():
             self.quota_error = None
             self.quota_updated = None
             self.updating = False
+            self.refreshing_plugins = False
             self.next_quota = 0
             self.quota_backoff = 0
             cached = self.config.get("quota_cache") or {}
@@ -2571,6 +2626,7 @@ def run_gui():
                         (tr("Nouvelle session…", "New session…"), lambda *_: self.session_dialog(None)),
                         (tr("Derniers artifacts", "Latest artifacts"), arts_menu),
                         (tr("Lancer un skill", "Run a skill"), skills_menu),
+                        (tr("Mettre à jour marketplaces et skills", "Update marketplaces and skills"), self.update_plugins),
                         ("Worktrees…", self.manage_worktrees),
                         (tr("Nettoyer les worktrees…", "Clean up worktrees…"), self.clean_worktrees),
                         ("Routines", routines_menu),
@@ -3133,6 +3189,17 @@ def run_gui():
             dialog.format_secondary_text(text)
             dialog.run()
             dialog.destroy()
+
+        def update_plugins(self, *_):
+            if self.refreshing_plugins:
+                return
+            self.refreshing_plugins = True
+            threading.Thread(target=lambda: GLib.idle_add(self.plugins_updated, *refresh_plugins()), daemon=True).start()
+
+        def plugins_updated(self, ok, text):
+            self.refreshing_plugins = False
+            self.show_message(Gtk.MessageType.INFO if ok else Gtk.MessageType.ERROR, tr("Marketplaces et skills", "Marketplaces and skills"), text)
+            return False
 
         def update_from_github(self, *_, silent=False):
             if self.updating or (silent and VERSION == "dev"):
