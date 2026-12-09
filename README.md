@@ -99,16 +99,22 @@ that pane opens).
 
 The same menu opens from the `⋯` button in the panel header. It also has:
 
-- **Affichage**: **Panneau** (the default) or **Tamia**, a small round overlay with the chipmunk of
-  the logo, animated by what your sessions do: it types on its tablet while a session works, waves
-  an orange "!" when one waits for something else, rests when they are idle and falls asleep after
+- **Affichage**: **Panneau** (the default), **Tamia** or **Telula**. Tamia is a small round overlay with the chipmunk of
+  the logo, animated by what your sessions do: it types on its tablet while a session works, puts it
+  down and waves at you under an orange "!", the disk's edge pulsing orange, when one waits on you (even if another one works), rests when they are idle and falls asleep after
   10 minutes without activity. It faces you; when the mouse moves, it turns its head and its
   eyes to follow it. Two rings circle around it, the 5-hour session (inside) and the week,
   open at the bottom with their percentage in the gap, preceded by S or W. The coffee cup in the top
   right corner keeps the display awake, like the panel's button (orange while it does). Below it, the sessions
   are listed as in the panel: the first 3 when it is collapsed, all of them with their details when
   it is expanded. The chevron under the list toggles between the two, like the panel's. Hover the chipmunk for the details, click it
-  for the menu, drag it to move it.
+  for the menu, drag it to move it. **Telula** is the same overlay with a black tricolour miniature American shepherd in
+  place of the chipmunk, in front of the sea: tongue out while it pants and a wagging tail. Instead of the tablet, it
+  passes a tennis ball from one paw to the other while a session works, following it with its head, and it hugs a
+  bone when it sleeps. The sky shows the weather of the city set with **Météo…** in the **Affichage** menu (sun, clouds,
+  fog, rain, snow or storm, and the night there), read from [Open-Meteo](https://open-meteo.com) every 2 hours; only
+  the city name is sent. Without a city, the sky stays sunny. Tamia keeps its dark room, with the clouds, rain, snow,
+  fog or storm of that city passing in front of it.
 - **Nouvelle session…**, also the **Nouvelle session** button under the quotas: opens Claude Code in a folder you
   pick, with an optional prompt, an optional Linear issue and an optional branch, like **Lancer un
   skill** below but without a skill.
@@ -322,7 +328,7 @@ The token is read from `~/.claude/.credentials.json`.
   `GDK_BACKEND=x11 python3 linux/work_overlay.py`.
 
 Right-click the panel to collapse it, refresh quotas or quit. **Affichage** in that menu switches to
-**Tamia**, the chipmunk described above: click it for the menu, drag it to move it (X11). It needs
+**Tamia**, the chipmunk described above, or **Telula**, the dog: click it for the menu, drag it to move it (X11). It needs
 `python3-gi-cairo` on Debian / Ubuntu or `python-cairo` on Arch; without it the entry is greyed out.
 Tick **Lancer au démarrage** in that menu to start the overlay when you log in: it writes `~/.config/autostart/work-overlay.desktop`,
 which runs this script with the same Python; untick it to remove the file. The menu also has **Derniers
@@ -333,6 +339,8 @@ artifacts**, **Lancer un skill**, **Nouvelle session…** (also the button under
   `xfce4-terminal`, `kitty`, `alacritty`, `foot`, `xterm`). To pick another one, set `terminal` in
   `~/.config/work-overlay/config.json` to the command that runs a program, e.g.
   `"terminal": "wezterm start --"`;
+- the weather city is set with **Météo…** in **Affichage** as on macOS, or in the same file,
+  `"weather_city": "Biarritz"`, taken into account at the next refresh (every 2 hours) or when you pick a display again;
 - the Linear key goes in the same file, `"linear_api_key": "lin_api_…"`, or in the
   `LINEAR_API_KEY` environment variable.
 - routines are read from the same `~/.config/work-overlay/routines.json`, and the menu's
