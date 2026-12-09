@@ -1924,6 +1924,72 @@ struct MascotHandle: NSViewRepresentable {
     }
 }
 
+// One quota ring around the chipmunk; a weekly one is split in fifths, with today's marker.
+struct QuotaRing: View {
+    let q: QuotaRow
+    let r: CGFloat
+    let side: CGFloat
+    let now: Date
+    var body: some View {
+        ZStack {
+            Circle().trim(from: 0, to: ringArc)
+                .stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+                .rotationEffect(.degrees(90 + ringGap / 2))
+                .frame(width: 2 * r, height: 2 * r)
+            if q.pct > 0 {
+                Circle().trim(from: 0, to: ringArc * min(1, q.pct / 100))
+                    .stroke(quotaColor(q.pct), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+                    .rotationEffect(.degrees(90 + ringGap / 2))
+                    .frame(width: 2 * r, height: 2 * r)
+                    .animation(.easeInOut(duration: 0.6), value: q.pct)
+            }
+            if splitsQuota(q) {
+                ForEach(1..<quotaSplits, id: \.self) { k in
+                    let a = ringArc * Double(k) / Double(quotaSplits)
+                    let h = Double(splitWidth / 2) / (2 * Double.pi * Double(r))
+                    Circle().trim(from: a - h, to: a + h)
+                        .stroke(Color.black.opacity(splitOpacity), style: StrokeStyle(lineWidth: ringWidth, lineCap: .butt))
+                        .rotationEffect(.degrees(90 + ringGap / 2))
+                        .frame(width: 2 * r, height: 2 * r)
+                }
+                if let k = workdaySection(q.resetsAt, now: now) {
+                    let a = (90 + ringGap / 2 + 360 * ringArc * (Double(k) + 0.5) / Double(quotaSplits)) * .pi / 180
+                    let d = Double(r + ringWidth / 2 + 1)
+                    dayMarker(tip: CGPoint(x: side / 2 + d * cos(a), y: side / 2 + d * sin(a)), angle: a + .pi)
+                        .fill(dayMarkerColor(q.pct, section: k))
+                }
+            }
+            HStack(spacing: 0) {
+                Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
+                    .frame(width: 11, alignment: .leading)
+                Text(q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %").foregroundStyle(q.pct < 0 ? Color.secondary : quotaColor(q.pct))
+                    .frame(width: 25, alignment: .trailing)
+            }
+            .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
+            .fixedSize()
+            .offset(y: r)
+        }
+        .frame(width: side, height: side)
+    }
+}
+
+struct CaffeinateBadge: View {
+    let on: Bool
+    let toggle: () -> Void
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: on ? "cup.and.saucer.fill" : "cup.and.saucer").font(.system(size: 10))
+                .foregroundStyle(on ? Color.orange : Color.white.opacity(0.6))
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.black.opacity(0.7)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(caffeinateHelp(on))
+        .padding(8)
+    }
+}
+
 struct MascotView: View {
     @ObservedObject var store: Store
     @State private var blend = MoodBlend()
@@ -1935,43 +2001,7 @@ struct MascotView: View {
             ZStack {
                 Circle().fill(Color.black.opacity(0.45))
                 ForEach(Array(quotas.enumerated()), id: \.element.id) { i, q in
-                    let r = mascotDisk / 2 + 7 + CGFloat(i) * ringStep
-                    Circle().trim(from: 0, to: ringArc)
-                        .stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
-                        .rotationEffect(.degrees(90 + ringGap / 2))
-                        .frame(width: 2 * r, height: 2 * r)
-                    if q.pct > 0 {
-                        Circle().trim(from: 0, to: ringArc * min(1, q.pct / 100))
-                            .stroke(quotaColor(q.pct), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
-                            .rotationEffect(.degrees(90 + ringGap / 2))
-                            .frame(width: 2 * r, height: 2 * r)
-                            .animation(.easeInOut(duration: 0.6), value: q.pct)
-                    }
-                    if splitsQuota(q) {
-                        ForEach(1..<quotaSplits, id: \.self) { k in
-                            let a = ringArc * Double(k) / Double(quotaSplits)
-                            let h = Double(splitWidth / 2) / (2 * Double.pi * Double(r))
-                            Circle().trim(from: a - h, to: a + h)
-                                .stroke(Color.black.opacity(splitOpacity), style: StrokeStyle(lineWidth: ringWidth, lineCap: .butt))
-                                .rotationEffect(.degrees(90 + ringGap / 2))
-                                .frame(width: 2 * r, height: 2 * r)
-                        }
-                        if let k = workdaySection(q.resetsAt, now: store.now) {
-                            let a = (90 + ringGap / 2 + 360 * ringArc * (Double(k) + 0.5) / Double(quotaSplits)) * .pi / 180
-                            let d = Double(r + ringWidth / 2 + 1)
-                            dayMarker(tip: CGPoint(x: side / 2 + d * cos(a), y: side / 2 + d * sin(a)), angle: a + .pi)
-                                .fill(dayMarkerColor(q.pct, section: k))
-                        }
-                    }
-                    HStack(spacing: 0) {
-                        Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
-                            .frame(width: 11, alignment: .leading)
-                        Text(q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %").foregroundStyle(q.pct < 0 ? Color.secondary : quotaColor(q.pct))
-                            .frame(width: 25, alignment: .trailing)
-                    }
-                    .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
-                    .fixedSize()
-                        .offset(y: r)
+                    QuotaRing(q: q, r: mascotDisk / 2 + 7 + CGFloat(i) * ringStep, side: side, now: store.now)
                 }
                 TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
                     Canvas { ctx, size in
@@ -1988,18 +2018,7 @@ struct MascotView: View {
             .frame(width: side, height: side)
             .allowsHitTesting(false)
             .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
-            .overlay(alignment: .topTrailing) {
-                Button { store.toggleCaffeinate?() } label: {
-                    Image(systemName: store.caffeinated ? "cup.and.saucer.fill" : "cup.and.saucer").font(.system(size: 10))
-                        .foregroundStyle(store.caffeinated ? Color.orange : Color.white.opacity(0.6))
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(Color.black.opacity(0.7)))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help(caffeinateHelp(store.caffeinated))
-                .padding(8)
-            }
+            .overlay(alignment: .topTrailing) { CaffeinateBadge(on: store.caffeinated, toggle: { store.toggleCaffeinate?() }) }
             if !store.sessions.isEmpty {
                 VStack(spacing: 4) {
                     if store.collapsed {
