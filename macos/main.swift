@@ -1114,6 +1114,12 @@ func dayMarker(tip: CGPoint, angle: Double) -> Path {
     }
 }
 
+// Today's marker above a weekly gauge of this width, pointing down to it.
+func barDayMarker(section k: Int, width: CGFloat) -> Path {
+    let x: CGFloat = width * (CGFloat(k) + 0.5) / CGFloat(quotaSplits)
+    return dayMarker(tip: CGPoint(x: x, y: -0.5), angle: Double.pi / 2)
+}
+
 func caffeinateHelp(_ on: Bool) -> String {
     on ? t("Écran maintenu allumé : cliquez pour arrêter caffeinate -d", "Screen kept on: click to stop caffeinate -d")
         : t("Lancer caffeinate -d (s'arrête avec l'overlay)", "Start caffeinate -d (stops with the overlay)")
@@ -1148,7 +1154,7 @@ struct QuotaBar: View {
                                 .offset(x: g.size.width * CGFloat(k) / CGFloat(quotaSplits) - splitWidth / 2)
                         }
                         if let k = workdaySection(q.resetsAt, now: now) {
-                            dayMarker(tip: CGPoint(x: g.size.width * (CGFloat(k) + 0.5) / CGFloat(quotaSplits), y: -0.5), angle: .pi / 2)
+                            barDayMarker(section: k, width: g.size.width)
                                 .fill(dayMarkerColor(q.pct, section: k))
                         }
                     }
@@ -1924,52 +1930,80 @@ struct MascotHandle: NSViewRepresentable {
     }
 }
 
+// A piece of a quota ring of radius r, from and to fractions of the whole circle, starting at the gap.
+struct RingStroke: View {
+    let r: CGFloat
+    let from: Double
+    let to: Double
+    let color: Color
+    var cap: CGLineCap = .round
+    var body: some View {
+        Circle().trim(from: from, to: to)
+            .stroke(color, style: StrokeStyle(lineWidth: ringWidth, lineCap: cap))
+            .rotationEffect(.degrees(90 + ringGap / 2))
+            .frame(width: 2 * r, height: 2 * r)
+    }
+}
+
+// The fraction of the circle where the k-th split of a weekly ring of radius r starts and ends.
+func ringSplit(_ k: Int, r: CGFloat) -> (from: Double, to: Double) {
+    let a: Double = ringArc * Double(k) / Double(quotaSplits)
+    let h: Double = Double(splitWidth) / 2 / (2 * Double.pi * Double(r))
+    return (a - h, a + h)
+}
+
+// Today's marker on a weekly ring of radius r, centred in a square of `side`, pointing to the ring.
+func ringDayMarker(section k: Int, r: CGFloat, side: CGFloat) -> Path {
+    let degrees: Double = 90 + ringGap / 2 + 360 * ringArc * (Double(k) + 0.5) / Double(quotaSplits)
+    let a: Double = degrees * Double.pi / 180
+    let d: Double = Double(r + ringWidth / 2 + 1)
+    let c: Double = Double(side) / 2
+    return dayMarker(tip: CGPoint(x: c + d * cos(a), y: c + d * sin(a)), angle: a + Double.pi)
+}
+
 // One quota ring around the chipmunk; a weekly one is split in fifths, with today's marker.
 struct QuotaRing: View {
     let q: QuotaRow
     let r: CGFloat
     let side: CGFloat
     let now: Date
+
+    var filled: Double { ringArc * min(1, q.pct / 100) }
+    var section: Int? { splitsQuota(q) ? workdaySection(q.resetsAt, now: now) : nil }
+    var pctText: String { q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %" }
+    var pctColor: Color { q.pct < 0 ? Color.secondary : quotaColor(q.pct) }
+
     var body: some View {
         ZStack {
-            Circle().trim(from: 0, to: ringArc)
-                .stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
-                .rotationEffect(.degrees(90 + ringGap / 2))
-                .frame(width: 2 * r, height: 2 * r)
+            RingStroke(r: r, from: 0, to: ringArc, color: Color.white.opacity(0.12))
             if q.pct > 0 {
-                Circle().trim(from: 0, to: ringArc * min(1, q.pct / 100))
-                    .stroke(quotaColor(q.pct), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
-                    .rotationEffect(.degrees(90 + ringGap / 2))
-                    .frame(width: 2 * r, height: 2 * r)
+                RingStroke(r: r, from: 0, to: filled, color: quotaColor(q.pct))
                     .animation(.easeInOut(duration: 0.6), value: q.pct)
             }
             if splitsQuota(q) {
-                ForEach(1..<quotaSplits, id: \.self) { k in
-                    let a = ringArc * Double(k) / Double(quotaSplits)
-                    let h = Double(splitWidth / 2) / (2 * Double.pi * Double(r))
-                    Circle().trim(from: a - h, to: a + h)
-                        .stroke(Color.black.opacity(splitOpacity), style: StrokeStyle(lineWidth: ringWidth, lineCap: .butt))
-                        .rotationEffect(.degrees(90 + ringGap / 2))
-                        .frame(width: 2 * r, height: 2 * r)
-                }
-                if let k = workdaySection(q.resetsAt, now: now) {
-                    let a = (90 + ringGap / 2 + 360 * ringArc * (Double(k) + 0.5) / Double(quotaSplits)) * .pi / 180
-                    let d = Double(r + ringWidth / 2 + 1)
-                    dayMarker(tip: CGPoint(x: side / 2 + d * cos(a), y: side / 2 + d * sin(a)), angle: a + .pi)
-                        .fill(dayMarkerColor(q.pct, section: k))
+                ForEach(1..<quotaSplits, id: \.self) { (k: Int) in
+                    let split = ringSplit(k, r: r)
+                    RingStroke(r: r, from: split.from, to: split.to, color: Color.black.opacity(splitOpacity), cap: .butt)
                 }
             }
-            HStack(spacing: 0) {
-                Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
-                    .frame(width: 11, alignment: .leading)
-                Text(q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %").foregroundStyle(q.pct < 0 ? Color.secondary : quotaColor(q.pct))
-                    .frame(width: 25, alignment: .trailing)
+            if let k = section {
+                ringDayMarker(section: k, r: r, side: side).fill(dayMarkerColor(q.pct, section: k))
             }
-            .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
-            .fixedSize()
-            .offset(y: r)
+            label
         }
         .frame(width: side, height: side)
+    }
+
+    var label: some View {
+        HStack(spacing: 0) {
+            Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
+                .frame(width: 11, alignment: .leading)
+            Text(pctText).foregroundStyle(pctColor)
+                .frame(width: 25, alignment: .trailing)
+        }
+        .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
+        .fixedSize()
+        .offset(y: r)
     }
 }
 
