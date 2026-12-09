@@ -250,6 +250,18 @@ def write_script(text):
     return script
 
 
+def claude_cli(args):
+    claude = shutil.which("claude")
+    if not claude:
+        return False, tr("claude introuvable dans le PATH", "claude not found on the PATH")
+    try:
+        r = subprocess.run([claude, *args], capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
+                           timeout=300, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    return r.returncode == 0, r.stdout + r.stderr
+
+
 def recent_projects():
     return [p for p in core.recent_projects() if "-worktrees\\" not in p]
 
@@ -321,6 +333,7 @@ def run_gui(smoke=False):
             self.quota_updated = None
             self.quota_steps = None
             self.updating = False
+            self.refreshing_plugins = False
             self.next_quota = 0
             self.quota_backoff = 0
             cached = self.config.get("quota_cache") or {}
@@ -497,6 +510,7 @@ def run_gui(smoke=False):
             self.menu.add_command(label=tr("Nouvelle session…", "New session…"), command=lambda: self.session_dialog(None))
             self.menu.add_cascade(label=tr("Derniers artifacts", "Latest artifacts"), menu=self.arts_menu)
             self.menu.add_cascade(label=tr("Lancer un skill", "Run a skill"), menu=self.skills_menu)
+            self.menu.add_command(label=tr("Mettre à jour marketplaces et skills", "Update marketplaces and skills"), command=self.update_plugins)
             self.menu.add_command(label=tr("Nettoyer les worktrees…", "Clean up worktrees…"), command=self.clean_worktrees)
             self.menu.add_separator()
             self.menu.add_command(label=tr("Quitter", "Quit"), command=self.quit)
@@ -798,6 +812,17 @@ def run_gui(smoke=False):
                     break
                 done(*result)
             self.root.after(200, self.pump)
+
+        def update_plugins(self):
+            if self.refreshing_plugins:
+                return
+            self.refreshing_plugins = True
+            self.in_thread(lambda: core.refresh_plugins(claude_cli), self.plugins_updated)
+
+        def plugins_updated(self, ok, text):
+            self.refreshing_plugins = False
+            title = tr("Marketplaces et skills", "Marketplaces and skills")
+            (messagebox.showinfo if ok else messagebox.showerror)(title, text, parent=self.root)
 
         def update_from_github(self, silent=False):
             if self.updating or (silent and core.VERSION == "dev"):
