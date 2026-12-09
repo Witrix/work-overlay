@@ -1447,10 +1447,10 @@ struct OverlayView: View {
 
 enum Mood: Equatable { case working, alert, idle, sleeping }
 
-// Working when a session is busy, alert when one waits on something else, asleep after 10 min of calm.
+// Alert when a session waits on us (shown in orange), even if another one works; then working, then asleep after 10 min of calm.
 func mascotMood(_ sessions: [SessionRow], now: Date) -> Mood {
+    if sessions.contains(where: { $0.status != "idle" && $0.status != "busy" }) { return .alert }
     if sessions.contains(where: { $0.status == "busy" }) { return .working }
-    if sessions.contains(where: { $0.status != "idle" }) { return .alert }
     if sessions.contains(where: { now.timeIntervalSince($0.updated) < 600 }) { return .idle }
     return .sleeping
 }
@@ -1505,10 +1505,10 @@ func blink(_ t: Double, every: Double = 3.7) -> Double {
 struct Pose {
     var bob = 0.0, squash = 0.0, tailBase = 0.0, tailTip = 0.0, tilt = 0.0, headX = 0.0, headY = 0.0
     var eyeOpen = 1.0, lookX = 0.0, lookY = 0.0, happy = 0.0, mouth = 0.0, ear = 0.0
-    var tablet = 1.0, glow = 0.25, tap = 0.0, code = 0.0, night = 0.0, alert = 0.0, zzz = 0.0
+    var tablet = 1.0, glow = 0.25, tap = 0.0, code = 0.0, night = 0.0, alert = 0.0, zzz = 0.0, wave = 0.0
 
     static let keys: [WritableKeyPath<Pose, Double>] = [\.bob, \.squash, \.tailBase, \.tailTip, \.tilt, \.headX, \.headY, \.eyeOpen, \.lookX, \.lookY,
-                                                        \.happy, \.mouth, \.ear, \.tablet, \.glow, \.tap, \.code, \.night, \.alert, \.zzz]
+                                                        \.happy, \.mouth, \.ear, \.tablet, \.glow, \.tap, \.code, \.night, \.alert, \.zzz, \.wave]
     static func mix(_ a: Pose, _ b: Pose, _ k: Double) -> Pose {
         var r = a
         for key in keys { r[keyPath: key] = a[keyPath: key] + (b[keyPath: key] - a[keyPath: key]) * k }
@@ -1549,8 +1549,10 @@ func mascotPose(_ m: Mood, _ t: Double) -> Pose {
         p.lookY = -1
         p.ear = 8 * sin(t * 14)
         p.mouth = 0.6
-        p.glow = 0.35
+        p.tablet = 0
+        p.glow = 0
         p.alert = 1
+        p.wave = 1
     case .idle:
         let breathe = sin(t * 2.4)
         p.bob = breathe * 0.7
@@ -1685,6 +1687,12 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     ctx.fill(disk, with: .radialGradient(Gradient(colors: [rgb(0x252C3B), rgb(0x12151B)]),
                                          center: CGPoint(x: 50, y: 38), startRadius: 0, endRadius: 62))
     ctx.fill(disk, with: .color(rgb(0x070A18).opacity(0.55 * p.night)))
+    if p.alert > 0.02 {
+        let pulse = 0.5 + 0.5 * sin(t * 5)
+        var ring = ctx
+        ring.addFilter(.blur(radius: 2 + 2 * pulse))
+        ring.stroke(Path(ellipseIn: CGRect(x: 2, y: 2, width: 96, height: 96)), with: .color(.orange.opacity(p.alert * (0.35 + 0.5 * pulse))), lineWidth: 4)
+    }
     var scene = ctx
     scene.clip(to: disk)
 
@@ -1832,7 +1840,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     }
     if p.tablet < 0.98 {
         var acorn = body
-        acorn.opacity = 1 - p.tablet
+        acorn.opacity = (1 - p.tablet) * (1 - p.wave)
         inked(acorn, oval(50, 79, 4.6, 5.4), rgb(0xB0672E), 1.4)
         inked(acorn, Path(roundedRect: CGRect(x: 44.6, y: 72, width: 10.8, height: 4.6), cornerRadius: 2.3), rgb(0x6E3C1C), 1.4)
         streak(acorn, Path { $0.move(to: CGPoint(x: 50, y: 72)); $0.addLine(to: CGPoint(x: 51, y: 69.5)) }, inkBlue, 1.4)
@@ -1841,8 +1849,20 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     let rest = [CGPoint(x: 44.5, y: 78), CGPoint(x: 55.5, y: 78)]
     let held = [CGPoint(x: -14, y: 1 + tap).applying(hold), CGPoint(x: 14, y: 1 - tap).applying(hold)]
     let k = CGFloat(clamp01(p.tablet))
-    for (r, h) in zip(rest, held) {
-        let x = r.x + (h.x - r.x) * k, y = r.y + (h.y - r.y) * k
+    // While waiting on us, the right paw rises beside the head and waves.
+    let shoulder = CGPoint(x: 66, y: 80)
+    let swing = (25 + 16 * sin(t * 9)) * .pi / 180
+    let raised = CGPoint(x: shoulder.x + 23 * sin(swing), y: shoulder.y - 23 * cos(swing))
+    for (i, (r, h)) in zip(rest, held).enumerated() {
+        var x = r.x + (h.x - r.x) * k, y = r.y + (h.y - r.y) * k
+        if i == 1 && p.wave > 0.02 {
+            let w = CGFloat(p.wave)
+            x += (raised.x - x) * w
+            y += (raised.y - y) * w
+            let arm = Path { $0.move(to: CGPoint(x: 60, y: 82)); $0.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: x + 2, y: 80)) }
+            streak(body, arm, inkBlue, 7.4)
+            streak(body, arm, furOrange, 4.6)
+        }
         inked(body, oval(x, y, 3.2 + 0.3 * (1 - k), 4 - 1 * (1 - k)), furOrange, 1.4)
     }
 
@@ -2978,7 +2998,8 @@ if CommandLine.arguments.contains("--dump") {
         mascotMood(rows.map { SessionRow(id: "", name: "", project: "p", status: $0.0, title: "", activity: "", updated: Date(timeIntervalSinceNow: -$0.1),
                                          tokens5h: 0, pid: 1, agents: [], cwd: "/", sessionId: "", inExtension: false, git: nil) }, now: Date())
     }
-    precondition(mood([("idle", 10), ("busy", 9000)]) == .working && mood([("idle", 10), ("?", 10)]) == .alert)
+    precondition(mood([("idle", 10), ("busy", 9000)]) == .working && mood([("idle", 10), ("?", 10)]) == .alert
+                 && mood([("busy", 10), ("waiting", 10)]) == .alert)
     precondition(mood([("idle", 60)]) == .idle && mood([("idle", 4000)]) == .sleeping && mood([]) == .sleeping)
     let letter = { (id: String) in quotaLetter(QuotaRow(id: id, label: "", pct: 0, resetsAt: nil)) }
     precondition(["five_hour", "seven_day", "seven_day_fable", "seven_day_oauth_apps"].map(letter) == ["S", "W", "F", "A"])
