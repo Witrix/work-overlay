@@ -2861,11 +2861,20 @@ def run_gui():
             self.mascot_area.set_tooltip_text(self.mascot_tooltip(now))
             self.root.pack_start(self.mascot_area, False, False, 0)
 
-            if self.sessions:
+            def mascot_card():
+                # As wide collapsed as expanded, so that toggling does not move it.
                 card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 card.get_style_context().add_class("mascot-card")
-                card.set_size_request(280 if collapsed else 340, -1)
+                card.set_size_request(340, -1)
                 card.set_halign(Gtk.Align.CENTER)
+                return card
+
+            if self.loading:
+                card = mascot_card()
+                card.pack_start(self.loading_row(tr("Chargement des sessions…", "Loading sessions…")), False, False, 0)
+                self.root.pack_start(card, False, False, 0)
+            elif self.sessions:
+                card = mascot_card()
                 if collapsed:
                     for s in self.sessions[:COMPACT_SESSIONS]:
                         line = self.session_line(s, now)

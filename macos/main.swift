@@ -1973,6 +1973,18 @@ struct QuotaRing: View {
     }
 }
 
+// The card under the chipmunk, as wide collapsed as expanded so that toggling does not move it.
+struct MascotCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(6)
+            .frame(width: 340)
+            .background(VisualEffect())
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12)))
+    }
+}
+
 struct CaffeinateBadge: View {
     let on: Bool
     let toggle: () -> Void
@@ -2019,7 +2031,9 @@ struct MascotView: View {
             .allowsHitTesting(false)
             .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
             .overlay(alignment: .topTrailing) { CaffeinateBadge(on: store.caffeinated, toggle: { store.toggleCaffeinate?() }) }
-            if !store.sessions.isEmpty {
+            if store.sessionsLoading {
+                LoadingRow(text: t("Chargement des sessions…", "Loading sessions…")).modifier(MascotCard())
+            } else if !store.sessions.isEmpty {
                 VStack(spacing: 4) {
                     if store.collapsed {
                         ForEach(store.sessions.prefix(compactSessions)) { SessionLine(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
@@ -2058,11 +2072,7 @@ struct MascotView: View {
                     .buttonStyle(.plain)
                     .help(store.collapsed ? t("Déplier", "Expand") : t("Réduire", "Collapse"))
                 }
-                .padding(6)
-                .frame(width: store.collapsed ? 280 : 340)
-                .background(VisualEffect())
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12)))
+                .modifier(MascotCard())
             }
         }
         .id(store.language)
