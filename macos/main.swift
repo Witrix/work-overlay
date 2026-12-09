@@ -208,9 +208,14 @@ final class Store: ObservableObject {
     @Published var collapsed = UserDefaults.standard.bool(forKey: "collapsed") {
         didSet { UserDefaults.standard.set(collapsed, forKey: "collapsed") }
     }
-    @Published var mascot = UserDefaults.standard.string(forKey: "display") == "mascot" {
-        didSet { UserDefaults.standard.set(mascot ? "mascot" : "panel", forKey: "display") }
+    // "panel", "mascot" (the chipmunk, Tamia) or "telula" (the dog).
+    @Published var display = UserDefaults.standard.string(forKey: "display") ?? "panel" {
+        didSet { UserDefaults.standard.set(display, forKey: "display") }
     }
+    var mascot: Bool { display == "mascot" || display == "telula" }
+    @Published var weather: WeatherNow?
+    // The city Open-Meteo did not find, shown in the tooltip and the menu.
+    @Published var weatherMissing: String?
     @Published var now = Date()
     @Published var caffeinated = false
     @Published var language = english
@@ -1448,8 +1453,9 @@ struct OverlayView: View {
 enum Mood: Equatable { case working, alert, idle, sleeping }
 
 // Alert when a session waits on us (shown in orange), even if another one works; then working, then asleep after 10 min of calm.
+// A session without a status ("?") counts as resting: nothing says that it waits on us.
 func mascotMood(_ sessions: [SessionRow], now: Date) -> Mood {
-    if sessions.contains(where: { $0.status != "idle" && $0.status != "busy" }) { return .alert }
+    if sessions.contains(where: { !["idle", "busy", "?"].contains($0.status) }) { return .alert }
     if sessions.contains(where: { $0.status == "busy" }) { return .working }
     if sessions.contains(where: { now.timeIntervalSince($0.updated) < 600 }) { return .idle }
     return .sleeping
@@ -1458,7 +1464,7 @@ func mascotMood(_ sessions: [SessionRow], now: Date) -> Mood {
 func moodLabel(_ m: Mood) -> String {
     switch m {
     case .working: return t("travaille", "working")
-    case .alert: return t("attend quelque chose", "waiting for something")
+    case .alert: return t("t'attend", "waiting for you")
     case .idle: return t("au repos", "resting")
     case .sleeping: return t("dort", "asleep")
     }
@@ -1475,9 +1481,9 @@ func oval(_ cx: CGFloat, _ cy: CGFloat, _ rx: CGFloat, _ ry: CGFloat) -> Path {
     Path(ellipseIn: CGRect(x: cx - rx, y: cy - ry, width: 2 * rx, height: 2 * ry))
 }
 
-func inked(_ ctx: GraphicsContext, _ p: Path, _ fill: Color, _ line: CGFloat = 2) {
+func inked(_ ctx: GraphicsContext, _ p: Path, _ fill: Color, _ line: CGFloat = 2, ink: Color = inkBlue) {
     ctx.fill(p, with: .color(fill))
-    ctx.stroke(p, with: .color(inkBlue), style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+    ctx.stroke(p, with: .color(ink), style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
 }
 
 func streak(_ ctx: GraphicsContext, _ p: Path, _ color: Color, _ width: CGFloat) {
@@ -1679,14 +1685,438 @@ func tailBand(_ spine: [CGPoint], _ k: Double) -> Path {
     return path
 }
 
-// The chipmunk of the logo, seen from the front, drawn in a 100 × 100 box and moved by the clock.
-func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) {
+// Telula, a black tricolour miniature American shepherd: black coat with a dark outline on the sky, white blaze, muzzle and chest, tan eyebrows and cheeks, brown eyes, pink tongue.
+let dogBlack = rgb(0x23242A), dogRim = rgb(0x666C80), dogSheen = rgb(0x454955), dogWhite = rgb(0xF4F1EA)
+let dogEdge = rgb(0x0C0D10)
+let dogTan = rgb(0xC47A3A), dogEye = rgb(0xA45A2A), dogInk = rgb(0x111216), tonguePink = rgb(0xEC7F93), boneCream = rgb(0xF3E6CC)
+
+func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+
+func quad(_ a: CGPoint, _ control: CGPoint, _ b: CGPoint) -> Path {
+    Path { $0.move(to: a); $0.addQuadCurve(to: b, control: control) }
+}
+
+func polygon(_ points: [CGPoint]) -> Path {
+    var path = Path()
+    path.addLines(points)
+    path.closeSubpath()
+    return path
+}
+
+// Fills a black part of the dog and outlines it in near black: a soft line between two black parts, a clear one on the sky.
+func rimmed(_ ctx: GraphicsContext, _ p: Path, _ fill: Color, _ line: CGFloat = 1.4) {
+    ctx.fill(p, with: .color(fill))
+    ctx.stroke(p, with: .color(dogEdge), style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+}
+
+// An oval whose edge is cut in small tufts of fur.
+func furOval(_ cx: CGFloat, _ cy: CGFloat, _ rx: CGFloat, _ ry: CGFloat, tufts: Int, depth: CGFloat) -> Path {
+    let n = tufts * 2
+    return polygon((0..<n).map { i in
+        let a = 2 * CGFloat.pi * CGFloat(i) / CGFloat(n)
+        let r = 1 - depth * CGFloat(i % 2)
+        return pt(cx + rx * r * cos(a), cy + ry * r * sin(a))
+    })
+}
+
+// An almond eye, open by o (0 … 1).
+func almond(_ cx: CGFloat, _ cy: CGFloat, _ o: CGFloat) -> Path {
+    Path { e in
+        e.move(to: pt(cx - 3.8, cy + 0.3))
+        e.addCurve(to: pt(cx + 3.8, cy - 0.3), control1: pt(cx - 2.4, cy - 5.6 * o), control2: pt(cx + 2.4, cy - 5.6 * o))
+        e.addCurve(to: pt(cx - 3.8, cy + 0.3), control1: pt(cx + 2.4, cy + 4.6 * o), control2: pt(cx - 2.4, cy + 4.6 * o))
+        e.closeSubpath()
+    }
+}
+
+// The weather behind Telula, from Open-Meteo (free, no key), for the city set in the Display menu.
+struct WeatherNow: Equatable {
+    var city = ""
+    var kind: String
+    var day: Bool
+    var wind: Double
+}
+
+// The WMO weather code that Open-Meteo returns, as clear, partly, cloudy, fog, rain, snow or storm.
+func weatherKind(_ code: Int) -> String {
+    switch code {
+    case 0: return "clear"
+    case 1, 2: return "partly"
+    case 45, 48: return "fog"
+    case 71...77, 85, 86: return "snow"
+    case 95...99: return "storm"
+    case 51...67, 80...82: return "rain"
+    default: return "cloudy"
+    }
+}
+
+func weatherLabel(_ kind: String) -> String {
+    switch kind {
+    case "clear": return t("ensoleillé", "sunny")
+    case "partly": return t("éclaircies", "partly cloudy")
+    case "fog": return t("brouillard", "fog")
+    case "rain": return t("pluie", "rain")
+    case "snow": return t("neige", "snow")
+    case "storm": return t("orage", "storm")
+    default: return t("nuageux", "cloudy")
+    }
+}
+
+// The weather now in that city: nil when it is not found (or the answer is refused or does not make sense), and
+// answered false when Open-Meteo does not answer (network, rate limit, server error: worth trying again soon).
+func fetchWeather(_ city: String, done: @escaping (_ weather: WeatherNow?, _ answered: Bool) -> Void) {
+    func get(_ base: String, _ query: [String: String], _ next: @escaping (_ json: [String: Any]?, _ retry: Bool) -> Void) {
+        var c = URLComponents(string: base)!
+        c.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        var req = URLRequest(url: c.url!)
+        req.timeoutInterval = 15
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if err != nil || code == 0 || code == 429 || code >= 500 { return next(nil, true) }
+            next((200..<300).contains(code) ? data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } : nil, false)
+        }.resume()
+    }
+    get("https://geocoding-api.open-meteo.com/v1/search", ["name": city, "count": "1"]) { found, retry in
+        if retry { return done(nil, false) }
+        guard let place = (found?["results"] as? [[String: Any]])?.first,
+              let lat = place["latitude"] as? Double, let lon = place["longitude"] as? Double else { return done(nil, true) }
+        get("https://api.open-meteo.com/v1/forecast", ["latitude": "\(lat)", "longitude": "\(lon)", "current": "weather_code,is_day,wind_speed_10m"]) { o, retry in
+            if retry { return done(nil, false) }
+            guard let now = o?["current"] as? [String: Any], let code = now["weather_code"] as? Int else { return done(nil, true) }
+            done(WeatherNow(city: city, kind: weatherKind(code), day: (now["is_day"] as? Int ?? 1) == 1, wind: now["wind_speed_10m"] as? Double ?? 0), true)
+        }
+    }
+}
+
+let skies: [String: (UInt32, UInt32)] = ["clear": (0x1F6FD0, 0x86C8F6), "partly": (0x2D78CF, 0x98CDF2), "cloudy": (0x6C7E92, 0xAEBBC8),
+                                         "fog": (0x96A2AD, 0xC8CFD5), "rain": (0x4C5B6C, 0x8492A2), "snow": (0x8A9AAD, 0xD3DCE4), "storm": (0x2B3240, 0x586273)]
+let seas: [String: (UInt32, UInt32)] = ["clear": (0x3F8AD2, 0x163F78), "partly": (0x3F8AD2, 0x163F78), "storm": (0x34495E, 0x141F2C)]
+let clouds: [String: (Int, UInt32)] = ["clear": (1, 0xFFFFFF), "partly": (3, 0xFFFFFF), "cloudy": (5, 0xDCE2E8), "fog": (2, 0xDCE2E8),
+                                       "rain": (5, 0x8C97A5), "snow": (4, 0xDCE2E8), "storm": (5, 0x5C6676)]
+
+func mixHex(_ a: UInt32, _ b: UInt32, _ k: Double) -> Color {
+    func c(_ h: UInt32, _ s: UInt32) -> Double { Double(h >> s & 0xff) / 255 }
+    return Color(red: c(a, 16) + (c(b, 16) - c(a, 16)) * k, green: c(a, 8) + (c(b, 8) - c(a, 8)) * k, blue: c(a, 0) + (c(b, 0) - c(a, 0)) * k)
+}
+
+func segment(_ a: CGPoint, _ b: CGPoint) -> Path { Path { $0.move(to: a); $0.addLine(to: b) } }
+
+// Telula's background, from the photos: the sky and the sea, with the weather of the chosen city (sunny without one).
+// It gets dark at night there, and while Telula sleeps.
+func drawSeaside(_ ctx: GraphicsContext, _ p: Pose, _ t: Double, _ weather: WeatherNow?) {
+    let kind = weather?.kind ?? "clear"
+    let wind = weather?.wind ?? 10
+    let dark = max(p.night, weather.map { $0.day ? 0.0 : 1.0 } ?? 0)
+    let calm = kind == "clear" || kind == "partly"
+
+    let sky = skies[kind] ?? skies["clear"]!
+    ctx.fill(Path(CGRect(x: 0, y: 0, width: 100, height: 64)),
+             with: .linearGradient(Gradient(colors: [rgb(sky.0), rgb(sky.1)]), startPoint: pt(0, 0), endPoint: pt(0, 64)))
+    let sea = seas[kind] ?? (0x4D6F8F, 0x1E3A58)
+    ctx.fill(Path(CGRect(x: 0, y: 62, width: 100, height: 38)),
+             with: .linearGradient(Gradient(colors: [rgb(sea.0), rgb(sea.1)]), startPoint: pt(0, 62), endPoint: pt(0, 100)))
+    streak(ctx, segment(pt(0, 62.3), pt(100, 62.3)), rgb(0xCFE8FA).opacity(0.6), 0.8)
+    let rough = 1 + min(2, wind / 25)
+    for i in 0..<Int(9 * rough) {
+        let y = 65 + Double((i * 7) % 30)
+        let x = frac(t * 0.02 * rough + Double(i) * 0.37) * 120 - 10
+        let w = 3 + Double(i % 3) * 2
+        let a = (0.25 + 0.35 * (0.5 + 0.5 * sin(t * 2 + Double(i)))) * (1 - 0.6 * dark)
+        streak(ctx, segment(pt(x, y), pt(x + w, y)), Color.white.opacity(a), 0.8)
+    }
+
+    let sunny = (1 - dark) * (calm ? 1 : 0)
+    if sunny > 0.01 {
+        var sun = ctx
+        sun.opacity = sunny
+        var halo = sun
+        halo.addFilter(.blur(radius: 4))
+        halo.fill(oval(24, 24, 12, 12), with: .color(rgb(0xFFF6CF).opacity(0.5)))
+        for i in 0..<10 {
+            let a = t * 0.25 + Double(i) / 10 * 2 * .pi
+            streak(sun, segment(pt(24 + 9.5 * cos(a), 24 + 9.5 * sin(a)), pt(24 + 12.5 * cos(a), 24 + 12.5 * sin(a))), rgb(0xFFE9A0).opacity(0.8), 1.2)
+        }
+        sun.fill(oval(24, 24, 7, 7), with: .color(rgb(0xFFF1B8)))
+        for i in 0..<5 {
+            let y = 64 + Double(i) * 2.6
+            let w = 5 - Double(i) * 0.6 + 1.2 * sin(t * 3 + Double(i) * 1.7)
+            streak(sun, segment(pt(24 - w, y), pt(24 + w, y)), rgb(0xFFF1B8).opacity(0.55), 1)
+        }
+    }
+
+    ctx.fill(Path(CGRect(x: 0, y: 0, width: 100, height: 100)), with: .color(rgb(0x070A18).opacity(0.8 * dark)))
+    let nightSky = dark * (kind == "clear" ? 1 : kind == "partly" ? 0.7 : 0)
+    if nightSky > 0.01 {
+        for (i, s) in [(18.0, 30.0), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (76, 14)].enumerated() {
+            let r = 0.6 + 0.4 * Double(i % 3)
+            ctx.fill(oval(s.0, s.1, r, r), with: .color(.white.opacity(nightSky * (0.35 + 0.65 * (0.5 + 0.5 * sin(t * 1.7 + Double(i) * 2.3))))))
+        }
+        var moon = Path(CGRect(x: 0, y: 0, width: 100, height: 100))
+        moon.addPath(oval(26.5, 16.2, 4.4, 4.4))
+        var crescent = ctx
+        crescent.clip(to: moon, style: FillStyle(eoFill: true))
+        crescent.fill(oval(24, 18, 5, 5), with: .color(rgb(0xFBE7B5).opacity(nightSky)))
+    }
+
+    drawWeather(ctx, kind, wind, dark, t)
+}
+
+// What the weather puts in the sky: clouds (scaled by cloudiness), rain, snow, fog, lightning. Telula's sea view and
+// Tamia's dark room both show it.
+func drawWeather(_ ctx: GraphicsContext, _ kind: String, _ wind: Double, _ dark: Double, _ t: Double, cloudiness: Double = 1) {
+    let (count, color) = clouds[kind] ?? (5, 0xDCE2E8)
+    let shade = mixHex(color, 0x1A2130, 0.8 * dark)
+    if count > 0 && cloudiness > 0.01 {
+        var sky = ctx
+        sky.opacity = 0.85 * cloudiness
+        sky.drawLayer { layer in
+            for i in 0..<count {
+                let k = 0.7 + 0.35 * Double((i * 5) % 3) / 2
+                let y = [12.0, 30, 20, 6, 38][i]
+                let x = -15 + 130 * frac(t * (0.006 + wind / 4000) + Double(i) * 0.29)
+                for (ox, oy, r): (Double, Double, Double) in [(0, 0, 4), (4.5, -1.5, 5), (9, 0, 3.8), (4.5, 1.6, 4.2)] {
+                    layer.fill(oval(x + ox * k, y + oy * k, r * k * 1.3, r * k), with: .color(shade))
+                }
+            }
+        }
+    }
+
+    if kind == "rain" || kind == "storm" {
+        let slant = min(0.7, wind / 50)
+        for i in 0..<(kind == "storm" ? 45 : 30) {
+            let x = Double((i * 37) % 104) - 2
+            let y = frac(t * 1.3 + Double(i) * 0.137) * 112 - 6
+            streak(ctx, segment(pt(x, y), pt(x - 4 * slant, y + 4)), rgb(0xCFE3F5).opacity(0.65), 0.7)
+        }
+    } else if kind == "snow" {
+        for i in 0..<28 {
+            let y = frac(t * 0.12 + Double(i) * 0.173) * 110 - 5
+            let x = Double((i * 41) % 100) + 3 * sin(t * 0.8 + Double(i))
+            let r = 0.6 + 0.4 * Double(i % 3)
+            ctx.fill(oval(x, y, r, r), with: .color(.white.opacity(0.9)))
+        }
+    } else if kind == "fog" {
+        for (i, y) in [40.0, 56, 72].enumerated() {
+            let x = 50 + 20 * sin(t * 0.07 + Double(i) * 2)
+            ctx.fill(oval(x, y, 70, 5), with: .color(rgb(0xE4E8EC).opacity(0.35 * (1 - 0.5 * dark))))
+        }
+    }
+    if kind == "storm" {
+        let flash = frac(t / 7)
+        if flash < 0.05 {
+            let k = 1 - flash / 0.05
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: 100, height: 100)), with: .color(.white.opacity(0.35 * k)))
+            ctx.fill(polygon([pt(72, 4), pt(66, 18), pt(71, 18), pt(64, 34), pt(76, 15), pt(70, 15), pt(75, 4)]), with: .color(rgb(0xFFF6C0).opacity(k)))
+        }
+    }
+}
+
+// Where the paws hold the tablet (or the dog's ball): it slides down out of view as p.tablet goes to 0.
+func heldFrame(_ p: Pose) -> CGAffineTransform {
+    CGAffineTransform(translationX: 50, y: 79 + (1 - p.tablet) * 30).rotated(by: -4 * .pi / 180)
+}
+
+let ballPass = 0.7
+
+// The dog's tennis ball: while it works, it flies in an arc from one paw to the other and back, a pass every
+// ballPass s; otherwise it rests between the paws.
+func ballSpot(_ p: Pose, _ t: Double) -> CGPoint {
+    let hold = heldFrame(p)
+    let left = pt(-14, -4.5).applying(hold), right = pt(14, -4.5).applying(hold)
+    let n = floor(t / ballPass), s = t / ballPass - n
+    let (a, b) = Int(n) % 2 == 0 ? (left, right) : (right, left)
+    let fly = pt(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s - 9 * sin(.pi * s))
+    let rest = pt(-1, 1).applying(hold)
+    let k = CGFloat(clamp01(p.code))
+    return pt(rest.x + (fly.x - rest.x) * k, rest.y + (fly.y - rest.y) * k)
+}
+
+func drawBall(_ ctx: GraphicsContext, _ c: CGPoint, spin: Double) {
+    let ball = oval(c.x, c.y, 5.6, 5.6)
+    ctx.fill(ball, with: .color(rgb(0xD4E84A)))
+    ctx.stroke(ball, with: .color(rgb(0x6F7F1E)), lineWidth: 0.8)
+    var seams = ctx
+    seams.clip(to: ball)
+    seams.translateBy(x: c.x, y: c.y)
+    seams.rotate(by: .radians(spin))
+    for side: CGFloat in [-1, 1] {
+        streak(seams, quad(pt(side * 5.8, -4.8), pt(side * 1, 0), pt(side * 5.8, 4.8)), Color.white.opacity(0.9), 1.2)
+    }
+    ctx.fill(oval(c.x - 1.8, c.y - 2, 1.5, 1.1), with: .color(.white.opacity(0.45)))
+}
+
+// Telula, the dog of the "Telula" display: same frame and poses as the chipmunk, a wagging tail in place of the bushy one.
+func drawDog(_ body: GraphicsContext, _ p: Pose, _ t: Double) {
+    var tail = body
+    tail.translateBy(x: 68, y: 92)
+    tail.rotate(by: .degrees(40 + 2.2 * p.tailTip + 1.2 * p.tailBase))
+    rimmed(tail, Path { m in
+        m.move(to: pt(-3, 2))
+        m.addCurve(to: pt(1, -25), control1: pt(-9, -8), control2: pt(-6, -20))
+        m.addCurve(to: pt(4, 2), control1: pt(5, -19), control2: pt(8, -8))
+        m.closeSubpath()
+    }, dogBlack)
+    tail.fill(oval(1, -23, 2.6, 2.8), with: .color(dogWhite))
+
+    rimmed(body, oval(50, 88, 24, 23), dogBlack, 1.8)
+    for side: CGFloat in [-1, 1] { body.fill(oval(50 + side * 17, 101, 6, 7), with: .color(dogTan)) }
+    body.fill(furOval(50, 87, 16.5, 21.5, tufts: 16, depth: 0.07), with: .color(dogWhite))
+    for side: CGFloat in [-1, 1] {
+        streak(body, quad(pt(50 + side * 19, 74), pt(50 + side * 23, 85), pt(50 + side * 21, 98)), dogSheen, 2.4)
+    }
+
+    // While it plays, its head and its eyes follow the ball.
+    let ball = ballSpot(p, t)
+    let play = clamp01(p.code) * clamp01(p.tablet)
+    let gx = max(-1, min(1, Double(ball.x - 50) / 12)), gy = max(-1, min(1, Double(ball.y - 62) / 12))
+    func toward(_ v: Double, _ target: Double) -> Double { v + (target - v) * play }
+    let hx = CGFloat(toward(p.headX, gx)), hy = CGFloat(toward(p.headY, gy))
+    let lookX = toward(p.lookX, 1.3 * gx), lookY = toward(p.lookY, 1.3 * gy)
+    var head = rotated(body, toward(p.tilt, 7 * gx), around: pt(50, 66))
+    head.translateBy(x: 1.5 * hx, y: 1.2 * hy)
+    // Like on the photo, the left ear stands with its tip folded forward and the right one folds out to the side.
+    for (side, lean) in [(CGFloat(-1), 10.0), (CGFloat(1), 42 + p.ear)] {
+        var ear = head
+        ear.translateBy(x: 50 + side * 13 - 1.2 * hx, y: 33 - 0.8 * hy)
+        ear.rotate(by: .degrees(Double(side) * lean))
+        ear.scaleBy(x: side, y: 1)
+        rimmed(ear, Path { m in
+            m.move(to: pt(-7.5, 4))
+            m.addCurve(to: pt(-3.5, -10), control1: pt(-7.5, -3), control2: pt(-5.5, -8))
+            m.addLine(to: pt(5, -10))
+            m.addCurve(to: pt(8, 4), control1: pt(7.5, -5), control2: pt(8.5, 0))
+            m.closeSubpath()
+        }, dogBlack, 1.4)
+        rimmed(ear, Path { m in
+            m.move(to: pt(-4, -9.5))
+            m.addCurve(to: pt(5.5, -9.5), control1: pt(-0.5, -12), control2: pt(3.5, -12))
+            m.addCurve(to: pt(11, -0.5), control1: pt(8, -7), control2: pt(10.5, -3))
+            m.addCurve(to: pt(-4, -9.5), control1: pt(6, -1.5), control2: pt(0, -4))
+            m.closeSubpath()
+        }, dogBlack, 1.2)
+        streak(ear, quad(pt(-1, -9), pt(4, -8.5), pt(9, -2.5)), dogSheen, 1)
+    }
+
+    // The long black fur of the cheeks, in tufts, from the ears down to the chest.
+    for side: CGFloat in [-1, 1] {
+        func q(_ x: CGFloat, _ y: CGFloat) -> CGPoint { pt(50 + side * x, y) }
+        rimmed(head, Path { m in
+            m.move(to: q(15, 40))
+            m.addCurve(to: q(21.5, 46), control1: q(19, 40), control2: q(22, 43))
+            m.addCurve(to: q(21.5, 55), control1: q(24, 48), control2: q(24, 54))
+            m.addCurve(to: q(17, 63), control1: q(24, 58), control2: q(21, 63))
+            m.addCurve(to: q(9, 61), control1: q(15, 67), control2: q(10, 65))
+            m.closeSubpath()
+        }, dogBlack, 1.2)
+        streak(head, Path { $0.move(to: q(20.5, 47)); $0.addLine(to: q(23, 51.5)) }, dogSheen, 1)
+        streak(head, Path { $0.move(to: q(20.5, 56)); $0.addLine(to: q(22, 60)) }, dogSheen, 1)
+    }
+    for (x, h): (CGFloat, CGFloat) in [(46.5, 26.8), (50.5, 26)] {
+        rimmed(head, polygon([pt(x - 2.4, 30.5), pt(x + 0.8, h), pt(x + 2.8, 30.5)]), dogBlack, 1.2)
+    }
+    rimmed(head, oval(50, 47, 20, 18.5), dogBlack, 1.6)
+    head.fill(oval(50, 47, 19.2, 17.7), with: .color(dogBlack))
+
+    var face = head
+    face.clip(to: oval(50, 47, 19.2, 17.7))
+    face.translateBy(x: 3.2 * hx, y: 2.2 * hy)
+    for side: CGFloat in [-1, 1] {
+        streak(face, quad(pt(50 + side * 6, 33), pt(50 + side * 12, 31), pt(50 + side * 17, 36)), dogSheen.opacity(0.8), 1.8)
+        streak(face, quad(pt(50 + side * 10, 53), pt(50 + side * 12.5, 54), pt(50 + side * 12.5, 57.5)), dogTan, 2.2)
+        face.fill(oval(50 + side * 8.8, 38.6, 2.3, 1.5), with: .color(dogTan))
+    }
+    face.fill(polygon([pt(49.5, 27), pt(50.5, 27), pt(51.3, 41), pt(53, 46), pt(47, 46), pt(48.7, 41)]), with: .color(dogWhite))
+
+    var front = head
+    front.translateBy(x: 3.2 * hx, y: 2.2 * hy)
+    let pant = CGFloat(abs(sin(t * (p.code > 0.5 ? 9 : 6))))
+    let awake = CGFloat(clamp01(1 - p.night)), mouth = CGFloat(p.mouth)
+    let gape = awake * (0.6 + 0.4 * mouth)
+    if gape > 0.05 {
+        let drop = 3 * gape + 1.5 * mouth
+        front.fill(Path { m in
+            m.move(to: pt(41.5, 54))
+            m.addCurve(to: pt(50, 56.5), control1: pt(44, 56), control2: pt(46, 56.5))
+            m.addCurve(to: pt(58.5, 54), control1: pt(54, 56.5), control2: pt(56, 56))
+            m.addCurve(to: pt(50, 60 + drop), control1: pt(57.5, 58 + drop), control2: pt(54, 60 + drop))
+            m.addCurve(to: pt(41.5, 54), control1: pt(46, 60 + drop), control2: pt(42.5, 58 + drop))
+            m.closeSubpath()
+        }, with: .color(rgb(0x3A1820)))
+        for side: CGFloat in [-1, 1] {
+            front.fill(oval(50 + side * 5.2, 57.5 + 0.4 * drop, 1.1, 1.3), with: .color(dogWhite.opacity(0.9)))
+        }
+    }
+    front.fill(Path { m in
+        m.move(to: pt(44, 51))
+        m.addCurve(to: pt(50, 44.5), control1: pt(44, 46.5), control2: pt(46.5, 44.5))
+        m.addCurve(to: pt(56, 51), control1: pt(53.5, 44.5), control2: pt(56, 46.5))
+        m.addCurve(to: pt(50, 57), control1: pt(56.5, 55), control2: pt(53.5, 57))
+        m.addCurve(to: pt(44, 51), control1: pt(46.5, 57), control2: pt(43.5, 55))
+        m.closeSubpath()
+    }, with: .color(dogWhite))
+    for (fx, fy): (CGFloat, CGFloat) in [(45.6, 52.5), (46.6, 54.6), (54.4, 52), (55, 54.2), (53.4, 55.2), (47.3, 47.6)] {
+        front.fill(oval(fx, fy, 0.45, 0.45), with: .color(rgb(0x8C7468).opacity(0.9)))
+    }
+    if gape > 0.05 {
+        let tongue = awake * (8 + 1.5 * pant * (1 - mouth))
+        let top: CGFloat = 56.5
+        let lick = Path { m in
+            m.move(to: pt(46.6, top))
+            m.addCurve(to: pt(50.6, top + tongue), control1: pt(46, top + 0.5 * tongue), control2: pt(45.8, top + tongue))
+            m.addCurve(to: pt(54, top), control1: pt(55.4, top + tongue), control2: pt(54.8, top + 0.5 * tongue))
+            m.closeSubpath()
+        }
+        front.fill(lick, with: .color(tonguePink))
+        front.stroke(lick, with: .color(rgb(0xB24E66)), lineWidth: 0.7)
+        streak(front, quad(pt(50.3, top + 1), pt(50.8, top + 0.5 * tongue), pt(50.6, top + 0.85 * tongue)), rgb(0xB24E66), 0.7)
+        front.fill(oval(48.4, top + 0.45 * tongue, 0.8, 1.6), with: .color(.white.opacity(0.3)))
+    } else {
+        streak(front, quad(pt(46.5, 55), pt(48.2, 56.8), pt(50, 54.6)), dogInk, 1)
+        streak(front, quad(pt(50, 54.6), pt(51.8, 56.8), pt(53.5, 55)), dogInk, 1)
+    }
+    front.fill(Path { m in
+        m.move(to: pt(46.2, 49.2))
+        m.addCurve(to: pt(53.8, 49.2), control1: pt(46.2, 46.6), control2: pt(53.8, 46.6))
+        m.addCurve(to: pt(50, 53.4), control1: pt(53.8, 51.6), control2: pt(51.2, 53.4))
+        m.addCurve(to: pt(46.2, 49.2), control1: pt(48.8, 53.4), control2: pt(46.2, 51.6))
+        m.closeSubpath()
+    }, with: .color(dogInk))
+    front.fill(oval(48.2, 48.3, 1.3, 0.7), with: .color(.white.opacity(0.55)))
+    for side: CGFloat in [-1, 1] { front.fill(oval(50 + side * 1.6, 50.6, 0.9, 0.6), with: .color(.black.opacity(0.8))) }
+
+    for side: CGFloat in [-1, 1] {
+        let cx = 50 + side * 8.8, cy: CGFloat = 43.4
+        if p.happy > 0.5 {
+            streak(front, quad(pt(cx - 3, cy + 1.5), pt(cx, cy - 4), pt(cx + 3, cy + 1.5)), dogRim, 1.6)
+        } else if p.eyeOpen > 0.2 {
+            let o = CGFloat(p.eyeOpen)
+            let eye = almond(cx, cy, o)
+            front.fill(eye, with: .color(dogEye))
+            var iris = front
+            iris.clip(to: eye)
+            let ex = cx + 0.9 * CGFloat(lookX), ey = cy + 0.8 * CGFloat(lookY)
+            iris.fill(oval(ex, ey - 0.2, 2.2, 2.6), with: .color(dogInk))
+            if o > 0.6 { iris.fill(oval(ex + 1, ey - 1.3, 0.9, 0.9), with: .color(.white)) }
+            streak(front, quad(pt(cx - 4, cy + 0.4), pt(cx, cy - 6 * o), pt(cx + 4, cy - 0.4)), dogInk, 1.1)
+        } else {
+            streak(front, quad(pt(cx - 3.2, cy), pt(cx, cy + 3), pt(cx + 3.2, cy)), dogRim, 1.4)
+        }
+    }
+}
+
+// The chipmunk of the logo (or Telula, the dog), seen from the front, drawn in a 100 × 100 box and moved by the clock.
+func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, dog: Bool = false, weather: WeatherNow? = nil) {
     var ctx = base
     ctx.scaleBy(x: size.width / 100, y: size.height / 100)
     let disk = Path(ellipseIn: CGRect(x: 0, y: 0, width: 100, height: 100))
     ctx.fill(disk, with: .radialGradient(Gradient(colors: [rgb(0x252C3B), rgb(0x12151B)]),
                                          center: CGPoint(x: 50, y: 38), startRadius: 0, endRadius: 62))
-    ctx.fill(disk, with: .color(rgb(0x070A18).opacity(0.55 * p.night)))
+    if dog {
+        var seaside = ctx
+        seaside.clip(to: disk)
+        drawSeaside(seaside, p, t, weather)
+    }
+    ctx.fill(disk, with: .color(rgb(0x070A18).opacity(dog ? 0 : 0.55 * p.night)))
     if p.alert > 0.02 {
         let pulse = 0.5 + 0.5 * sin(t * 5)
         var ring = ctx
@@ -1696,7 +2126,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     var scene = ctx
     scene.clip(to: disk)
 
-    if p.night > 0.01 {
+    if p.night > 0.01 && !dog {
         for (i, s) in [(18.0, 30.0), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (76, 14)].enumerated() {
             let a = p.night * (0.35 + 0.65 * (0.5 + 0.5 * sin(t * 1.7 + Double(i) * 2.3)))
             let r = 0.6 + 0.4 * Double(i % 3)
@@ -1709,7 +2139,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     }
 
     let win = CGRect(x: 22, y: 10, width: 56, height: 34)
-    let winAlpha = (0.22 + 0.2 * p.code) * (1 - 0.6 * p.night)
+    let winAlpha = (0.22 + 0.2 * p.code) * (1 - 0.6 * p.night) * (dog ? 0 : 1)
     scene.stroke(Path(roundedRect: win, cornerRadius: 4), with: .color(screenCyan.opacity(winAlpha)), lineWidth: 1.5)
     for i in 0..<3 { scene.fill(oval(66 + CGFloat(i) * 4, 15, 1.1, 1.1), with: .color(screenCyan.opacity(winAlpha * 1.6))) }
     var lines = scene
@@ -1723,7 +2153,11 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
         let w = 8 + Double((n * 13) % 5) * 3.5
         let fade = clamp01((y - 19) / 4)
         streak(lines, Path { $0.move(to: CGPoint(x: 27 + indent, y: y)); $0.addLine(to: CGPoint(x: 27 + indent + w, y: y)) },
-               screenCyan.opacity((0.14 + 0.22 * p.code) * fade * (1 - 0.6 * p.night)), 1.6)
+               screenCyan.opacity((0.14 + 0.22 * p.code) * fade * (1 - 0.6 * p.night) * (dog ? 0 : 1)), 1.6)
+    }
+
+    if let weather, !dog {
+        drawWeather(scene, weather.kind, weather.wind, p.night, t, cloudiness: weather.kind == "clear" ? 0 : 0.55)
     }
 
     var body = scene
@@ -1731,83 +2165,87 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     body.scaleBy(x: 1 + p.squash, y: 1 - p.squash)
     body.translateBy(x: -50, y: -100)
 
-    let spine = tailSpine(p)
-    inked(body, tailBand(spine, 1), furOrange, 2)
-    body.fill(tailBand(spine, 0.66), with: .color(furDark))
-    body.fill(tailBand(spine, 0.34), with: .color(furOrange))
-
-    inked(body, oval(50, 88, 24, 23), furOrange)
-    body.fill(oval(50, 90, 13.5, 17), with: .color(furCream))
-    for side in [-1.0, 1.0] {
-        streak(body, Path { $0.move(to: CGPoint(x: 50 + side * 18, y: 74)); $0.addQuadCurve(to: CGPoint(x: 50 + side * 21, y: 98), control: CGPoint(x: 50 + side * 23, y: 85)) }, furDark, 3)
-    }
-
-    let hx = p.headX, hy = p.headY
-    var head = rotated(body, p.tilt, around: CGPoint(x: 50, y: 66))
-    head.translateBy(x: 1.5 * hx, y: 1.2 * hy)
-    for side in [-1.0, 1.0] {
-        let ex = 50 + side * 15 - 1.2 * hx, ey = 30.5 - 0.8 * hy
-        let ear = rotated(head, side * (20 + (side > 0 ? p.ear : 0)), around: CGPoint(x: ex, y: ey + 6))
-        inked(ear, oval(ex, ey, 5.5, 7.5), furOrange, 1.8)
-        ear.fill(oval(ex, ey + 1, 2.8, 4.6), with: .color(earPink))
-    }
-    inked(head, oval(50, 48, 21, 18.5), furOrange)
-
-    var face = head
-    face.clip(to: oval(50, 48, 20, 17.5))
-    face.translateBy(x: 3.2 * hx, y: 2.2 * hy)
-    streak(face, Path { $0.move(to: CGPoint(x: 50, y: 29)); $0.addLine(to: CGPoint(x: 50, y: 38)) }, furDark, 3.2)
-    for side in [-1.0, 1.0] {
-        streak(face, Path {
-            $0.move(to: CGPoint(x: 50 + side * 5, y: 38.5))
-            $0.addQuadCurve(to: CGPoint(x: 50 + side * 17, y: 37), control: CGPoint(x: 50 + side * 10, y: 35.5))
-        }, furCream, 2.4)
-        streak(face, Path {
-            $0.move(to: CGPoint(x: 50 + side * 11.5, y: 45))
-            $0.addQuadCurve(to: CGPoint(x: 50 + side * 21, y: 40), control: CGPoint(x: 50 + side * 17, y: 44))
-        }, furDark, 3)
-        streak(face, Path {
-            $0.move(to: CGPoint(x: 50 + side * 5, y: 50))
-            $0.addQuadCurve(to: CGPoint(x: 50 + side * 18, y: 48), control: CGPoint(x: 50 + side * 12, y: 51))
-        }, furCream, 2.6)
-    }
-    var front = head
-    front.translateBy(x: 3.2 * hx, y: 2.2 * hy)
-    let puff = 0.4 * p.code * sin(t * 9)
-    for side in [-1.0, 1.0] {
-        inked(front, oval(50 + side * 9, 57, 9.5, 7 + puff), furCream, 1.4)
-    }
-    inked(front, oval(50, 54.5, 6.5, 5), furCream, 1.4)
-    front.fill(oval(50, 51.8, 2.8, 2), with: .color(inkBlue))
-    if p.mouth > 0.1 {
-        front.fill(oval(50, 58, 1.6 + 0.6 * p.mouth, 0.8 + 2 * p.mouth), with: .color(rgb(0x4A1E1E)))
+    if dog {
+        drawDog(body, p, t)
     } else {
-        streak(front, Path {
-            $0.move(to: CGPoint(x: 46.5, y: 56))
-            $0.addQuadCurve(to: CGPoint(x: 50, y: 55.5), control: CGPoint(x: 48, y: 58))
-            $0.addQuadCurve(to: CGPoint(x: 53.5, y: 56), control: CGPoint(x: 52, y: 58))
-        }, inkBlue, 1.1)
-    }
-    for side in [-1.0, 1.0] {
-        let cx = 50 + side * 8.5, cy = 45.0
-        if p.happy > 0.5 {
-            streak(front, Path { $0.move(to: CGPoint(x: cx - 3, y: cy + 1.5)); $0.addQuadCurve(to: CGPoint(x: cx + 3, y: cy + 1.5), control: CGPoint(x: cx, y: cy - 4)) }, inkBlue, 1.6)
-            front.fill(oval(cx + side * 3, cy + 7, 2.6, 1.4), with: .color(earPink.opacity(0.8)))
-        } else if p.eyeOpen > 0.2 {
-            let ex = cx + 0.9 * p.lookX, ey = cy + 0.8 * p.lookY
-            front.fill(oval(ex, ey, 3.1, 3.7 * p.eyeOpen), with: .color(inkBlue))
-            if p.eyeOpen > 0.6 {
-                front.fill(oval(ex + 1.1, ey - 1.3, 1.05, 1.05), with: .color(.white))
-                front.fill(oval(ex - 1, ey + 1.4, 0.5, 0.5), with: .color(.white.opacity(0.7)))
-            }
+        let spine = tailSpine(p)
+        inked(body, tailBand(spine, 1), furOrange, 2)
+        body.fill(tailBand(spine, 0.66), with: .color(furDark))
+        body.fill(tailBand(spine, 0.34), with: .color(furOrange))
+
+        inked(body, oval(50, 88, 24, 23), furOrange)
+        body.fill(oval(50, 90, 13.5, 17), with: .color(furCream))
+        for side in [-1.0, 1.0] {
+            streak(body, Path { $0.move(to: CGPoint(x: 50 + side * 18, y: 74)); $0.addQuadCurve(to: CGPoint(x: 50 + side * 21, y: 98), control: CGPoint(x: 50 + side * 23, y: 85)) }, furDark, 3)
+        }
+
+        let hx = p.headX, hy = p.headY
+        var head = rotated(body, p.tilt, around: CGPoint(x: 50, y: 66))
+        head.translateBy(x: 1.5 * hx, y: 1.2 * hy)
+        for side in [-1.0, 1.0] {
+            let ex = 50 + side * 15 - 1.2 * hx, ey = 30.5 - 0.8 * hy
+            let ear = rotated(head, side * (20 + (side > 0 ? p.ear : 0)), around: CGPoint(x: ex, y: ey + 6))
+            inked(ear, oval(ex, ey, 5.5, 7.5), furOrange, 1.8)
+            ear.fill(oval(ex, ey + 1, 2.8, 4.6), with: .color(earPink))
+        }
+        inked(head, oval(50, 48, 21, 18.5), furOrange)
+
+        var face = head
+        face.clip(to: oval(50, 48, 20, 17.5))
+        face.translateBy(x: 3.2 * hx, y: 2.2 * hy)
+        streak(face, Path { $0.move(to: CGPoint(x: 50, y: 29)); $0.addLine(to: CGPoint(x: 50, y: 38)) }, furDark, 3.2)
+        for side in [-1.0, 1.0] {
+            streak(face, Path {
+                $0.move(to: CGPoint(x: 50 + side * 5, y: 38.5))
+                $0.addQuadCurve(to: CGPoint(x: 50 + side * 17, y: 37), control: CGPoint(x: 50 + side * 10, y: 35.5))
+            }, furCream, 2.4)
+            streak(face, Path {
+                $0.move(to: CGPoint(x: 50 + side * 11.5, y: 45))
+                $0.addQuadCurve(to: CGPoint(x: 50 + side * 21, y: 40), control: CGPoint(x: 50 + side * 17, y: 44))
+            }, furDark, 3)
+            streak(face, Path {
+                $0.move(to: CGPoint(x: 50 + side * 5, y: 50))
+                $0.addQuadCurve(to: CGPoint(x: 50 + side * 18, y: 48), control: CGPoint(x: 50 + side * 12, y: 51))
+            }, furCream, 2.6)
+        }
+        var front = head
+        front.translateBy(x: 3.2 * hx, y: 2.2 * hy)
+        let puff = 0.4 * p.code * sin(t * 9)
+        for side in [-1.0, 1.0] {
+            inked(front, oval(50 + side * 9, 57, 9.5, 7 + puff), furCream, 1.4)
+        }
+        inked(front, oval(50, 54.5, 6.5, 5), furCream, 1.4)
+        front.fill(oval(50, 51.8, 2.8, 2), with: .color(inkBlue))
+        if p.mouth > 0.1 {
+            front.fill(oval(50, 58, 1.6 + 0.6 * p.mouth, 0.8 + 2 * p.mouth), with: .color(rgb(0x4A1E1E)))
         } else {
-            streak(front, Path { $0.move(to: CGPoint(x: cx - 3.2, y: cy)); $0.addQuadCurve(to: CGPoint(x: cx + 3.2, y: cy), control: CGPoint(x: cx, y: cy + 3)) }, inkBlue, 1.4)
+            streak(front, Path {
+                $0.move(to: CGPoint(x: 46.5, y: 56))
+                $0.addQuadCurve(to: CGPoint(x: 50, y: 55.5), control: CGPoint(x: 48, y: 58))
+                $0.addQuadCurve(to: CGPoint(x: 53.5, y: 56), control: CGPoint(x: 52, y: 58))
+            }, inkBlue, 1.1)
+        }
+        for side in [-1.0, 1.0] {
+            let cx = 50 + side * 8.5, cy = 45.0
+            if p.happy > 0.5 {
+                streak(front, Path { $0.move(to: CGPoint(x: cx - 3, y: cy + 1.5)); $0.addQuadCurve(to: CGPoint(x: cx + 3, y: cy + 1.5), control: CGPoint(x: cx, y: cy - 4)) }, inkBlue, 1.6)
+                front.fill(oval(cx + side * 3, cy + 7, 2.6, 1.4), with: .color(earPink.opacity(0.8)))
+            } else if p.eyeOpen > 0.2 {
+                let ex = cx + 0.9 * p.lookX, ey = cy + 0.8 * p.lookY
+                front.fill(oval(ex, ey, 3.1, 3.7 * p.eyeOpen), with: .color(inkBlue))
+                if p.eyeOpen > 0.6 {
+                    front.fill(oval(ex + 1.1, ey - 1.3, 1.05, 1.05), with: .color(.white))
+                    front.fill(oval(ex - 1, ey + 1.4, 0.5, 0.5), with: .color(.white.opacity(0.7)))
+                }
+            } else {
+                streak(front, Path { $0.move(to: CGPoint(x: cx - 3.2, y: cy)); $0.addQuadCurve(to: CGPoint(x: cx + 3.2, y: cy), control: CGPoint(x: cx, y: cy + 3)) }, inkBlue, 1.4)
+            }
         }
     }
 
-    let hold = CGAffineTransform(translationX: 50, y: 79 + (1 - p.tablet) * 30).rotated(by: -4 * .pi / 180)
-    let tap = p.tap * sin(t * 14)
-    if p.tablet > 0.02 {
+    let hold = heldFrame(p)
+    let tap = dog ? 0 : p.tap * sin(t * 14)
+    if p.tablet > 0.02 && !dog {
         var tablet = body
         tablet.opacity = p.tablet
         tablet.concatenate(hold)
@@ -1838,7 +2276,15 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
             }
         }
     }
-    if p.tablet < 0.98 {
+    if p.tablet < 0.98 && dog {
+        var bone = body
+        bone.opacity = (1 - p.tablet) * (1 - p.wave)
+        bone.translateBy(x: 50, y: 79)
+        var shape = Path(roundedRect: CGRect(x: -9.5, y: -1.8, width: 19, height: 3.6), cornerRadius: 1.2)
+        for (x, y): (CGFloat, CGFloat) in [(-9, -1.6), (-9, 1.6), (9, -1.6), (9, 1.6)] { shape.addPath(oval(x, y, 2.4, 2.4)) }
+        bone.stroke(shape, with: .color(dogInk), lineWidth: 2.4)
+        bone.fill(shape, with: .color(boneCream))
+    } else if p.tablet < 0.98 {
         var acorn = body
         acorn.opacity = (1 - p.tablet) * (1 - p.wave)
         inked(acorn, oval(50, 79, 4.6, 5.4), rgb(0xB0672E), 1.4)
@@ -1860,13 +2306,24 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
             x += (raised.x - x) * w
             y += (raised.y - y) * w
             let arm = Path { $0.move(to: CGPoint(x: 60, y: 82)); $0.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: x + 2, y: 80)) }
-            streak(body, arm, inkBlue, 7.4)
-            streak(body, arm, furOrange, 4.6)
+            streak(body, arm, dog ? dogInk : inkBlue, dog ? 8.6 : 7.4)
+            streak(body, arm, dog ? dogTan : furOrange, dog ? 5.8 : 4.6)
         }
-        inked(body, oval(x, y, 3.2 + 0.3 * (1 - k), 4 - 1 * (1 - k)), furOrange, 1.4)
+        let grow: CGFloat = dog ? 1.3 : 1
+        inked(body, oval(x, y, (3.2 + 0.3 * (1 - k)) * grow, (4 - 1 * (1 - k)) * grow), dog ? dogTan : furOrange, 1.4, ink: dog ? dogInk : inkBlue)
+        if dog {
+            for dx: CGFloat in [-1.4, 1.4] {
+                streak(body, Path { $0.move(to: pt(x + dx, y + 1.6)); $0.addLine(to: pt(x + dx, y + 4.2)) }, dogInk.opacity(0.7), 0.8)
+            }
+        }
+    }
+    if dog && p.tablet > 0.02 {
+        var ball = body
+        ball.opacity = p.tablet
+        drawBall(ball, ballSpot(p, t), spin: t * 9 * p.code)
     }
 
-    if p.code > 0.02 {
+    if p.code > 0.02 && !dog {
         let glyphs = ["{ }", "</>", "01", "λ", "( )", ";", "=>"]
         for i in 0..<glyphs.count {
             let q = frac(t * 0.38 + Double(i) / Double(glyphs.count))
@@ -2076,7 +2533,8 @@ struct MascotView: View {
                         if let f = (NSApp.delegate as? AppDelegate)?.panel?.frame {
                             blend.follow(NSEvent.mouseLocation, from: CGPoint(x: f.midX, y: f.maxY - 4 - side / 2), t: t, pose: &pose)
                         }
-                        drawMascot(ctx, size: size, pose: pose, t: t)
+                        drawMascot(ctx, size: size, pose: pose, t: t, dog: store.display == "telula",
+                                   weather: UserDefaults.standard.string(forKey: "weatherCity") == nil ? nil : store.weather)
                     }
                 }
                 .frame(width: mascotDisk, height: mascotDisk)
@@ -2134,7 +2592,13 @@ struct MascotView: View {
     }
 
     func mascotTooltip(mood: Mood, quotas: [QuotaRow]) -> String {
-        var lines = [t("Tamia", "Chipmunk") + t(" : ", ": ") + moodLabel(mood)]
+        var lines = [(store.display == "telula" ? "Telula" : t("Tamia", "Chipmunk")) + t(" : ", ": ") + moodLabel(mood)]
+        if let missing = store.weatherMissing {
+            lines.append(t("Météo : ville introuvable (", "Weather: city not found (") + missing + ")")
+        }
+        if let w = store.weather {
+            lines.append(t("Météo à ", "Weather in ") + w.city + t(" : ", ": ") + weatherLabel(w.kind))
+        }
         lines += quotas.filter { $0.pct >= 0 }.map { "\(quotaLabel($0))\(t(" :", ":")) \(Int($0.pct.rounded())) % \(fmtReset($0.resetsAt, store.now))" }
         lines += store.sessions.prefix(6).map { "\($0.project) — \(statusLabel($0.status))" + ($0.title.isEmpty ? "" : " — " + shorten($0.title, 50)) }
         lines.append(t("Clic : menu · glisser pour déplacer", "Click: menu · drag to move"))
@@ -2162,6 +2626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var linearIssues: [LinearIssue]?
     var quotaLevels: [String: Int]?
     var nextExtras = Date.distantPast
+    var nextWeather = Date.distantPast
 
     func notifyQuotas(_ rows: [QuotaRow]) {
         let levels = Dictionary(rows.map { ($0.id, quotaLevel($0.pct)) }, uniquingKeysWith: max)
@@ -2238,11 +2703,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clickThroughItem.state = panel.ignoresMouseEvents ? .on : .off
         menu.addItem(withTitle: t("Réduire / déplier", "Collapse / expand"), action: #selector(toggleCollapsed), keyEquivalent: "")
         let display = NSMenu()
-        for (title, mascot) in [(t("Panneau", "Panel"), false), (t("Tamia", "Chipmunk"), true)] {
+        for (tag, (title, code)) in [(t("Panneau", "Panel"), "panel"), (t("Tamia", "Chipmunk"), "mascot"), ("Telula", "telula")].enumerated() {
             let item = display.addItem(withTitle: title, action: #selector(pickDisplay(_:)), keyEquivalent: "")
-            item.tag = mascot ? 1 : 0
-            item.state = store.mascot == mascot ? .on : .off
+            item.tag = tag
+            item.state = (store.mascot ? store.display : "panel") == code ? .on : .off
         }
+        display.addItem(.separator())
+        let city = UserDefaults.standard.string(forKey: "weatherCity") ?? ""
+        let found = store.weatherMissing == city ? t(" (introuvable)", " (not found)") : ""
+        display.addItem(withTitle: city.isEmpty ? t("Météo…", "Weather…") : t("Météo : ", "Weather: ") + city + found + "…",
+                        action: #selector(pickWeatherCity), keyEquivalent: "")
         menu.addItem(withTitle: t("Affichage", "Display"), action: nil, keyEquivalent: "").submenu = display
         menu.addItem(withTitle: t("Rafraîchir les quotas", "Refresh quotas"), action: #selector(refreshQuota), keyEquivalent: "")
         updateItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
@@ -2307,9 +2777,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func pickDisplay(_ sender: NSMenuItem) {
-        store.mascot = sender.tag == 1
+        store.display = ["panel", "mascot", "telula"][sender.tag]
+        nextWeather = .distantPast
         buildMenu()
         relayout()
+    }
+
+    @objc func pickWeatherCity() {
+        let field = NSTextField(string: UserDefaults.standard.string(forKey: "weatherCity") ?? "")
+        field.placeholderString = "Biarritz"
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        let alert = NSAlert()
+        alert.messageText = t("Météo", "Weather")
+        alert.informativeText = t("La ville dont Tamia et Telula montrent la météo (via Open-Meteo). Laissez vide pour ne pas l'afficher.",
+                                  "The city whose weather Tamia and Telula show (from Open-Meteo). Leave it empty not to show it.")
+        alert.accessoryView = field
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: t("Annuler", "Cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let city = field.stringValue.trimmingCharacters(in: .whitespaces)
+        UserDefaults.standard.set(city.isEmpty ? nil : city, forKey: "weatherCity")
+        store.weather = nil
+        store.weatherMissing = nil
+        nextWeather = .distantPast
+        buildMenu()
     }
 
     @objc func clearDefaultFolder() {
@@ -2914,6 +3407,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func tick() {
         let now = Date()
+        if now >= nextWeather && store.mascot {
+            nextWeather = now.addingTimeInterval(7200)
+            if let city = UserDefaults.standard.string(forKey: "weatherCity"), !city.isEmpty {
+                fetchWeather(city) { w, answered in
+                    DispatchQueue.main.async {
+                        guard UserDefaults.standard.string(forKey: "weatherCity") == city else { return }
+                        guard answered else { self.nextWeather = Date().addingTimeInterval(300); return }
+                        self.store.weather = w
+                        let missing = w == nil ? city : nil
+                        if missing != self.store.weatherMissing {
+                            self.store.weatherMissing = missing
+                            self.buildMenu()
+                        }
+                    }
+                }
+            } else {
+                store.weather = nil
+            }
+        }
         if now >= nextExtras {
             nextExtras = now.addingTimeInterval(60)
             runDueRoutines(now)
@@ -2998,8 +3510,9 @@ if CommandLine.arguments.contains("--dump") {
         mascotMood(rows.map { SessionRow(id: "", name: "", project: "p", status: $0.0, title: "", activity: "", updated: Date(timeIntervalSinceNow: -$0.1),
                                          tokens5h: 0, pid: 1, agents: [], cwd: "/", sessionId: "", inExtension: false, git: nil) }, now: Date())
     }
-    precondition(mood([("idle", 10), ("busy", 9000)]) == .working && mood([("idle", 10), ("?", 10)]) == .alert
-                 && mood([("busy", 10), ("waiting", 10)]) == .alert)
+    precondition(mood([("idle", 10), ("busy", 9000)]) == .working && mood([("idle", 10), ("?", 10)]) == .idle
+                 && mood([("busy", 10), ("waiting", 10)]) == .alert && mood([("busy", 10), ("?", 10)]) == .working)
+    precondition([0, 2, 3, 45, 53, 81, 73, 86, 95, 42].map(weatherKind) == ["clear", "partly", "cloudy", "fog", "rain", "rain", "snow", "snow", "storm", "cloudy"])
     precondition(mood([("idle", 60)]) == .idle && mood([("idle", 4000)]) == .sleeping && mood([]) == .sleeping)
     let letter = { (id: String) in quotaLetter(QuotaRow(id: id, label: "", pct: 0, resetsAt: nil)) }
     precondition(["five_hour", "seven_day", "seven_day_fable", "seven_day_oauth_apps"].map(letter) == ["S", "W", "F", "A"])

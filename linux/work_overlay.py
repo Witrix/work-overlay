@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import base64
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -564,6 +565,60 @@ def fetch_linear(key):
     return out
 
 
+# The weather behind Telula, from Open-Meteo (free, no key), for the "weather_city" of the config.
+WEATHER_KINDS = ("clear", "partly", "cloudy", "fog", "rain", "snow", "storm")
+
+
+def weather_kind(code):
+    """The WMO weather code that Open-Meteo returns, as one of WEATHER_KINDS."""
+    if code == 0:
+        return "clear"
+    if code in (1, 2):
+        return "partly"
+    if code in (45, 48):
+        return "fog"
+    if 71 <= code <= 77 or code in (85, 86):
+        return "snow"
+    if 95 <= code <= 99:
+        return "storm"
+    if 51 <= code <= 67 or 80 <= code <= 82:
+        return "rain"
+    return "cloudy"
+
+
+def weather_label(kind):
+    return {"clear": tr("ensoleillé", "sunny"), "partly": tr("éclaircies", "partly cloudy"), "cloudy": tr("nuageux", "cloudy"),
+            "fog": tr("brouillard", "fog"), "rain": tr("pluie", "rain"), "snow": tr("neige", "snow"), "storm": tr("orage", "storm")}[kind]
+
+
+def weather_city(config):
+    city = config.get("weather_city")
+    return city.strip() if isinstance(city, str) else ""
+
+
+def fetch_weather(city):
+    """{"kind", "day", "wind"} now in that city, False when the city is not found (or the answer is refused or does not
+    make sense), None when Open-Meteo does not answer (network, rate limit, server error: worth trying again soon)."""
+    def get(url, **query):
+        req = urllib.request.Request(url + "?" + urllib.parse.urlencode(query), headers={"User-Agent": "work-overlay"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.load(r)
+
+    try:
+        places = get("https://geocoding-api.open-meteo.com/v1/search", name=city, count=1).get("results") or []
+        if not places:
+            return False
+        now = get("https://api.open-meteo.com/v1/forecast", latitude=places[0]["latitude"], longitude=places[0]["longitude"],
+                  current="weather_code,is_day,wind_speed_10m")["current"]
+        return {"kind": weather_kind(int(now["weather_code"])), "day": bool(now["is_day"]), "wind": float(now.get("wind_speed_10m") or 0)}
+    except urllib.error.HTTPError as e:
+        return None if e.code == 429 or e.code >= 500 else False
+    except (OSError, http.client.HTTPException):
+        return None
+    except Exception:
+        return False
+
+
 ROUTINES_FILE = CONFIG_FILE.parent / "routines.json"
 
 
@@ -1027,18 +1082,19 @@ def has_pycairo():
 
 
 def mascot_mood(sessions, now):
-    """Working when a session is busy, alert when one waits on something else, asleep after 10 min of calm."""
+    """Alert when a session waits on us (shown in orange), even if another one works; then working, then asleep after 10 min of calm.
+    A session without a status ("?") counts as resting: nothing says that it waits on us."""
+    if any(s["status"] not in ("idle", "busy", "?") for s in sessions):
+        return "alert"
     if any(s["status"] == "busy" for s in sessions):
         return "working"
-    if any(s["status"] != "idle" for s in sessions):
-        return "alert"
     if any(now - s["updated"] < 600 for s in sessions):
         return "idle"
     return "sleeping"
 
 
 def mood_label(mood):
-    return {"working": tr("travaille", "working"), "alert": tr("attend quelque chose", "waiting for something"),
+    return {"working": tr("travaille", "working"), "alert": tr("t'attend", "waiting for you"),
             "idle": tr("au repos", "resting"), "sleeping": tr("dort", "asleep")}[mood]
 
 
@@ -1069,7 +1125,7 @@ def blink(t, every=3.7):
 # Everything that moves, as numbers, so that two moods can blend into each other.
 # head_x / head_y turn the face (-1 … 1), look_x / look_y move the pupils.
 POSE_KEYS = ("bob", "squash", "tail_base", "tail_tip", "tilt", "head_x", "head_y", "eye_open", "look_x", "look_y",
-             "happy", "mouth", "ear", "tablet", "glow", "tap", "code", "night", "alert", "zzz")
+             "happy", "mouth", "ear", "tablet", "glow", "tap", "code", "night", "alert", "zzz", "wave")
 CHART_CYCLE = 2.4
 
 
@@ -1096,7 +1152,7 @@ def mascot_pose(mood, t):
         air = math.sin(hop / 0.35 * math.pi) if hop < 0.35 else 0.0
         p.update(bob=-air * 6, squash=0.07 * math.sin((hop - 0.35) / 0.12 * math.pi) if 0.35 <= hop < 0.47 else -air * 0.04,
                  tail_base=9 * math.sin(t * 5.5), tail_tip=17 * math.sin(t * 5.5 - 1), tilt=5 * math.sin(t * 4), head_y=-0.5,
-                 eye_open=blink(t), look_y=-1.0, ear=8 * math.sin(t * 14), mouth=0.6, glow=0.35, alert=1.0)
+                 eye_open=blink(t), look_y=-1.0, ear=8 * math.sin(t * 14), mouth=0.6, tablet=0.0, glow=0.0, alert=1.0, wave=1.0)
     elif mood == "idle":
         breathe = math.sin(t * 2.4)
         p.update(bob=breathe * 0.7, squash=breathe * 0.012, tail_base=5 * math.sin(t * 1.1), tail_tip=10 * math.sin(t * 1.1 - 0.8),
@@ -1205,6 +1261,10 @@ def hex_rgb(h):
 
 FUR_ORANGE, FUR_DARK, FUR_CREAM, INK_BLUE = hex_rgb(0xD9823B), hex_rgb(0x7B3F1E), hex_rgb(0xF6DFB8), hex_rgb(0x1B2230)
 EAR_PINK, SCREEN_CYAN, WHITE, ORANGE = hex_rgb(0xEFA77A), hex_rgb(0x45D4FF), (1.0, 1.0, 1.0), hex_rgb(0xFF9F0A)
+# Telula, a black tricolour miniature American shepherd: black coat with a dark outline on the sky, white blaze, muzzle and chest, tan eyebrows and cheeks, brown eyes, pink tongue.
+DOG_BLACK, DOG_RIM, DOG_SHEEN, DOG_WHITE = hex_rgb(0x23242A), hex_rgb(0x666C80), hex_rgb(0x454955), hex_rgb(0xF4F1EA)
+DOG_TAN, DOG_EYE, DOG_INK, TONGUE, BONE = hex_rgb(0xC47A3A), hex_rgb(0xA45A2A), hex_rgb(0x111216), hex_rgb(0xEC7F93), hex_rgb(0xF3E6CC)
+DOG_EDGE = hex_rgb(0x0C0D10)
 MASCOT_DISK, RING_WIDTH, RING_STEP, RING_GAP = 104, 5, 10, 70
 # Room around the outer ring, for the weekday marker; the coffee cup badge in the top left corner toggles the screen kept on.
 RING_MARGIN, CUP_INSET, CUP_RADIUS = 6, 18, 10
@@ -1356,10 +1416,10 @@ def stroke(cr, rgb, width, alpha=1.0):
     cr.stroke()
 
 
-def inked(cr, rgb, line=2.0):
+def inked(cr, rgb, line=2.0, ink=INK_BLUE):
     cr.set_source_rgba(*rgb, 1)
     cr.fill_preserve()
-    stroke(cr, INK_BLUE, line)
+    stroke(cr, ink, line)
 
 
 def glow(cr, draw, rgb, alpha, spread):
@@ -1398,8 +1458,8 @@ def trimmed(points, part):
     return out
 
 
-def draw_mascot(cr, size, p, t):
-    """The chipmunk of the logo, seen from the front, drawn in a 100 × 100 box and moved by the clock."""
+def draw_mascot(cr, size, p, t, dog=False, weather=None):
+    """The chipmunk of the logo (or Telula, the dog), seen from the front, drawn in a 100 × 100 box and moved by the clock."""
     import cairo
 
     with Saved(cr):
@@ -1410,11 +1470,20 @@ def draw_mascot(cr, size, p, t):
         oval(cr, 50, 50, 50, 50)
         cr.set_source(gradient)
         cr.fill_preserve()
-        cr.set_source_rgba(*hex_rgb(0x070A18), 0.55 * p["night"])
-        cr.fill_preserve()
+        if dog:
+            with Saved(cr):
+                cr.clip()
+                draw_seaside(cr, p, t, weather)
+            oval(cr, 50, 50, 50, 50)
+        cr.set_source_rgba(*hex_rgb(0x070A18), 0 if dog else 0.55 * p["night"])
+        cr.fill()
+        if p["alert"] > 0.02:
+            pulse = 0.5 + 0.5 * math.sin(t * 5)
+            glow(cr, lambda: oval(cr, 50, 50, 48, 48), ORANGE, p["alert"] * (0.35 + 0.5 * pulse), 1.5 + pulse)
+        oval(cr, 50, 50, 50, 50)
         cr.clip()
 
-        if p["night"] > 0.01:
+        if p["night"] > 0.01 and not dog:
             for i, (sx, sy) in enumerate([(18, 30), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (76, 14)]):
                 r = 0.6 + 0.4 * (i % 3)
                 oval(cr, sx, sy, r, r)
@@ -1426,7 +1495,7 @@ def draw_mascot(cr, size, p, t):
                 fill(cr, hex_rgb(0x0E1220))
 
         dim = 1 - 0.6 * p["night"]
-        win_alpha = (0.22 + 0.2 * p["code"]) * dim
+        win_alpha = (0.22 + 0.2 * p["code"]) * dim * (0 if dog else 1)
         rounded(cr, 22, 10, 56, 34, 4)
         stroke(cr, SCREEN_CYAN, 1.5, win_alpha)
         for i in range(3):
@@ -1443,15 +1512,23 @@ def draw_mascot(cr, size, p, t):
                 indent = (n * 7) % 3 * 4
                 w = 8 + (n * 13) % 5 * 3.5
                 poly(cr, [(27 + indent, y), (27 + indent + w, y)])
-                stroke(cr, SCREEN_CYAN, 1.6, (0.14 + 0.22 * p["code"]) * clamp01((y - 19) / 4) * dim)
+                stroke(cr, SCREEN_CYAN, 1.6, (0.14 + 0.22 * p["code"]) * clamp01((y - 19) / 4) * dim * (0 if dog else 1))
+
+        if weather and not dog:
+            kind = weather["kind"]
+            draw_weather(cr, kind, weather["wind"], p["night"], t, 0.0 if kind == "clear" else 0.55)
 
         with Saved(cr):
             cr.translate(50, 100 + p["bob"])
             cr.scale(1 + p["squash"], 1 - p["squash"])
             cr.translate(-50, -100)
-            draw_body(cr, p, t)
+            if dog:
+                draw_dog(cr, p, t)
+            else:
+                draw_chipmunk(cr, p, t)
+            draw_held(cr, p, t, dog)
 
-        if p["code"] > 0.02:
+        if p["code"] > 0.02 and not dog:
             for i, glyph in enumerate(["{ }", "</>", "01", "λ", "( )", ";", "=>"]):
                 q = frac(t * 0.38 + i / 7)
                 a = p["code"] * math.sin(q * math.pi) * 0.9
@@ -1477,7 +1554,135 @@ def draw_mascot(cr, size, p, t):
                 centered_text(cr, "!", 0, 0, 10, WHITE, 1)
 
 
-def draw_body(cr, p, t):
+SKIES = {"clear": (0x1F6FD0, 0x86C8F6), "partly": (0x2D78CF, 0x98CDF2), "cloudy": (0x6C7E92, 0xAEBBC8), "fog": (0x96A2AD, 0xC8CFD5),
+         "rain": (0x4C5B6C, 0x8492A2), "snow": (0x8A9AAD, 0xD3DCE4), "storm": (0x2B3240, 0x586273)}
+SEAS = {"clear": (0x3F8AD2, 0x163F78), "partly": (0x3F8AD2, 0x163F78), "storm": (0x34495E, 0x141F2C)}
+CLOUDS = {"clear": (1, 0xFFFFFF), "partly": (3, 0xFFFFFF), "cloudy": (5, 0xDCE2E8), "fog": (2, 0xDCE2E8),
+          "rain": (5, 0x8C97A5), "snow": (4, 0xDCE2E8), "storm": (5, 0x5C6676)}
+
+
+def mix_rgb(a, b, k):
+    return tuple(x + (y - x) * k for x, y in zip(a, b))
+
+
+def draw_seaside(cr, p, t, weather=None):
+    """Telula's background, from the photos: the sky and the sea, with the weather of the configured city (sunny without
+    one). It gets dark at night there, and while Telula sleeps."""
+    import cairo
+
+    kind = weather["kind"] if weather else "clear"
+    wind = weather["wind"] if weather else 10.0
+    dark = max(p["night"], 0.0 if not weather or weather["day"] else 1.0)
+    calm = kind in ("clear", "partly")
+
+    top, bottom = SKIES[kind]
+    sky = cairo.LinearGradient(0, 0, 0, 64)
+    sky.add_color_stop_rgb(0, *hex_rgb(top))
+    sky.add_color_stop_rgb(1, *hex_rgb(bottom))
+    cr.rectangle(0, 0, 100, 64)
+    cr.set_source(sky)
+    cr.fill()
+    top, bottom = SEAS.get(kind, (0x4D6F8F, 0x1E3A58))
+    sea = cairo.LinearGradient(0, 62, 0, 100)
+    sea.add_color_stop_rgb(0, *hex_rgb(top))
+    sea.add_color_stop_rgb(1, *hex_rgb(bottom))
+    cr.rectangle(0, 62, 100, 38)
+    cr.set_source(sea)
+    cr.fill()
+    poly(cr, [(0, 62.3), (100, 62.3)])
+    stroke(cr, hex_rgb(0xCFE8FA), 0.8, 0.6)
+    rough = 1 + min(2.0, wind / 25)
+    for i in range(int(9 * rough)):
+        y = 65 + (i * 7) % 30
+        x = frac(t * 0.02 * rough + i * 0.37) * 120 - 10
+        w = 3 + i % 3 * 2
+        poly(cr, [(x, y), (x + w, y)])
+        stroke(cr, WHITE, 0.8, (0.25 + 0.35 * (0.5 + 0.5 * math.sin(t * 2 + i))) * (1 - 0.6 * dark))
+
+    sun = (1 - dark) * calm
+    if sun > 0.01:
+        with Faded(cr, sun):
+            for r, a in ((16, 0.12), (12.5, 0.2), (9.5, 0.35)):
+                oval(cr, 24, 24, r, r)
+                fill(cr, hex_rgb(0xFFF6CF), a)
+            for i in range(10):
+                a = t * 0.25 + i / 10 * 2 * math.pi
+                poly(cr, [(24 + 9.5 * math.cos(a), 24 + 9.5 * math.sin(a)), (24 + 12.5 * math.cos(a), 24 + 12.5 * math.sin(a))])
+                stroke(cr, hex_rgb(0xFFE9A0), 1.2, 0.8)
+            oval(cr, 24, 24, 7, 7)
+            fill(cr, hex_rgb(0xFFF1B8))
+            for i in range(5):
+                y = 64 + i * 2.6
+                w = 5 - i * 0.6 + 1.2 * math.sin(t * 3 + i * 1.7)
+                poly(cr, [(24 - w, y), (24 + w, y)])
+                stroke(cr, hex_rgb(0xFFF1B8), 1.0, 0.55)
+
+    cr.rectangle(0, 0, 100, 100)
+    fill(cr, hex_rgb(0x070A18), 0.8 * dark)
+    night_sky = dark * {"clear": 1.0, "partly": 0.7}.get(kind, 0.0)
+    if night_sky > 0.01:
+        for i, (sx, sy) in enumerate([(18, 30), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (76, 14)]):
+            r = 0.6 + 0.4 * (i % 3)
+            oval(cr, sx, sy, r, r)
+            fill(cr, WHITE, night_sky * (0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * 1.7 + i * 2.3))))
+        with Saved(cr):
+            cr.new_path()
+            cr.rectangle(0, 0, 100, 100)
+            cr.new_sub_path()
+            cr.arc(26.5, 16.2, 4.4, 0, 2 * math.pi)
+            cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+            cr.clip()
+            oval(cr, 24, 18, 5, 5)
+            fill(cr, hex_rgb(0xFBE7B5), night_sky)
+
+    draw_weather(cr, kind, wind, dark, t)
+
+
+def draw_weather(cr, kind, wind, dark, t, clouds=1.0):
+    """What the weather puts in the sky: clouds (scaled by clouds), rain, snow, fog, lightning. Telula's sea view and
+    Tamia's dark room both show it."""
+    count, color = CLOUDS[kind]
+    shade = mix_rgb(hex_rgb(color), hex_rgb(0x1A2130), 0.8 * dark)
+    if count and clouds > 0.01:
+        with Faded(cr, 0.85 * clouds):
+            for i in range(count):
+                k = 0.7 + 0.35 * ((i * 5) % 3) / 2
+                y = (12, 30, 20, 6, 38)[i]
+                x = -15 + 130 * frac(t * (0.006 + wind / 4000) + i * 0.29)
+                for ox, oy, r in ((0, 0, 4), (4.5, -1.5, 5), (9, 0, 3.8), (4.5, 1.6, 4.2)):
+                    oval(cr, x + ox * k, y + oy * k, r * k * 1.3, r * k)
+                    fill(cr, shade)
+
+    if kind in ("rain", "storm"):
+        slant = min(0.7, wind / 50)
+        for i in range(45 if kind == "storm" else 30):
+            x = (i * 37) % 104 - 2
+            y = frac(t * 1.3 + i * 0.137) * 112 - 6
+            poly(cr, [(x, y), (x - 4 * slant, y + 4)])
+            stroke(cr, hex_rgb(0xCFE3F5), 0.7, 0.65)
+    elif kind == "snow":
+        for i in range(28):
+            y = frac(t * 0.12 + i * 0.173) * 110 - 5
+            x = (i * 41) % 100 + 3 * math.sin(t * 0.8 + i)
+            r = 0.6 + 0.4 * (i % 3)
+            oval(cr, x, y, r, r)
+            fill(cr, WHITE, 0.9)
+    elif kind == "fog":
+        for i, y in enumerate((40, 56, 72)):
+            x = 50 + 20 * math.sin(t * 0.07 + i * 2)
+            oval(cr, x, y, 70, 5)
+            fill(cr, hex_rgb(0xE4E8EC), 0.35 * (1 - 0.5 * dark))
+    if kind == "storm":
+        flash = frac(t / 7)
+        if flash < 0.05:
+            k = 1 - flash / 0.05
+            cr.rectangle(0, 0, 100, 100)
+            fill(cr, WHITE, 0.35 * k)
+            poly(cr, [(72, 4), (66, 18), (71, 18), (64, 34), (76, 15), (70, 15), (75, 4)], close=True)
+            fill(cr, hex_rgb(0xFFF6C0), k)
+
+
+def draw_chipmunk(cr, p, t):
     spine = tail_spine(p)
     poly(cr, tail_band(spine, 1), close=True)
     inked(cr, FUR_ORANGE)
@@ -1565,13 +1770,269 @@ def draw_body(cr, p, t):
                     curve(cr, (cx - 3.2, cy), (cx, cy + 3), (cx + 3.2, cy))
                     stroke(cr, INK_BLUE, 1.4)
 
+def rimmed(cr, rgb, line=1.4):
+    """Fills a black part of the dog and outlines it in near black: a soft line between two black parts, a clear one on the sky."""
+    cr.set_source_rgba(*rgb, 1)
+    cr.fill_preserve()
+    stroke(cr, DOG_EDGE, line)
+
+
+def fur_oval(cr, cx, cy, rx, ry, tufts, depth, start=0.0, end=2 * math.pi):
+    """An oval whose edge is cut in small tufts of fur, between the angles start and end (y down)."""
+    cr.new_path()
+    n = tufts * 2
+    for i in range(n + 1):
+        a = start + (end - start) * i / n
+        r = 1 - depth * (i % 2)
+        (cr.line_to if i else cr.move_to)(cx + rx * r * math.cos(a), cy + ry * r * math.sin(a))
+    cr.close_path()
+
+
+def draw_dog(cr, p, t):
+    """Telula, the dog of the "Telula" display: same frame and poses as the chipmunk, a wagging tail in place of the bushy one."""
+    wag = 2.2 * p["tail_tip"] + 1.2 * p["tail_base"]
+    with Saved(cr):
+        cr.translate(68, 92)
+        cr.rotate(math.radians(40 + wag))
+        cr.new_path()
+        cr.move_to(-3, 2)
+        cr.curve_to(-9, -8, -6, -20, 1, -25)
+        cr.curve_to(5, -19, 8, -8, 4, 2)
+        cr.close_path()
+        rimmed(cr, DOG_BLACK)
+        oval(cr, 1, -23, 2.6, 2.8)
+        fill(cr, DOG_WHITE)
+
+    oval(cr, 50, 88, 24, 23)
+    rimmed(cr, DOG_BLACK, 1.8)
+    for side in (-1, 1):
+        oval(cr, 50 + side * 17, 101, 6, 7)
+        fill(cr, DOG_TAN)
+    fur_oval(cr, 50, 87, 16.5, 21.5, 16, 0.07)
+    fill(cr, DOG_WHITE)
+    for side in (-1, 1):
+        curve(cr, (50 + side * 19, 74), (50 + side * 23, 85), (50 + side * 21, 98))
+        stroke(cr, DOG_SHEEN, 2.4)
+
+    # While it plays, its head and its eyes follow the ball.
+    bx, by = ball_spot(p, t)
+    play = clamp01(p["code"]) * clamp01(p["tablet"])
+    gx, gy = max(-1.0, min(1.0, (bx - 50) / 12)), max(-1.0, min(1.0, (by - 62) / 12))
+
+    def toward(value, target):
+        return value + (target - value) * play
+
+    hx, hy = toward(p["head_x"], gx), toward(p["head_y"], gy)
+    look_x, look_y = toward(p["look_x"], 1.3 * gx), toward(p["look_y"], 1.3 * gy)
+    with Saved(cr):
+        cr.translate(50, 66)
+        cr.rotate(math.radians(toward(p["tilt"], 7 * gx)))
+        cr.translate(-50, -66)
+        cr.translate(1.5 * hx, 1.2 * hy)
+        # Like on the photo, the left ear stands with its tip folded forward and the right one folds out to the side.
+        for side, lean in ((-1, 10), (1, 42 + p["ear"])):
+            bx, by = 50 + side * 13 - 1.2 * hx, 33 - 0.8 * hy
+            with Saved(cr):
+                cr.translate(bx, by)
+                cr.rotate(math.radians(side * lean))
+                cr.scale(side, 1)
+                cr.new_path()
+                cr.move_to(-7.5, 4)
+                cr.curve_to(-7.5, -3, -5.5, -8, -3.5, -10)
+                cr.line_to(5, -10)
+                cr.curve_to(7.5, -5, 8.5, 0, 8, 4)
+                cr.close_path()
+                rimmed(cr, DOG_BLACK, 1.4)
+                cr.new_path()
+                cr.move_to(-4, -9.5)
+                cr.curve_to(-0.5, -12, 3.5, -12, 5.5, -9.5)
+                cr.curve_to(8, -7, 10.5, -3, 11, -0.5)
+                cr.curve_to(6, -1.5, 0, -4, -4, -9.5)
+                cr.close_path()
+                rimmed(cr, DOG_BLACK, 1.2)
+                curve(cr, (-1, -9), (4, -8.5), (9, -2.5))
+                stroke(cr, DOG_SHEEN, 1.0)
+
+        # The long black fur of the cheeks, in tufts, from the ears down to the chest.
+        for side in (-1, 1):
+            cr.new_path()
+            cr.move_to(50 + side * 15, 40)
+            for (c1, c2, end) in (((19, 40), (22, 43), (21.5, 46)), ((24, 48), (24, 54), (21.5, 55)),
+                                  ((24, 58), (21, 63), (17, 63)), ((15, 67), (10, 65), (9, 61))):
+                cr.curve_to(50 + side * c1[0], c1[1], 50 + side * c2[0], c2[1], 50 + side * end[0], end[1])
+            cr.close_path()
+            rimmed(cr, DOG_BLACK, 1.2)
+            for a, b in (((20.5, 47), (23, 51.5)), ((20.5, 56), (22, 60))):
+                poly(cr, [(50 + side * a[0], a[1]), (50 + side * b[0], b[1])])
+                stroke(cr, DOG_SHEEN, 1.0)
+        for x, h in ((46.5, 26.8), (50.5, 26)):
+            poly(cr, [(x - 2.4, 30.5), (x + 0.8, h), (x + 2.8, 30.5)], close=True)
+            rimmed(cr, DOG_BLACK, 1.2)
+        oval(cr, 50, 47, 20, 18.5)
+        rimmed(cr, DOG_BLACK, 1.6)
+        oval(cr, 50, 47, 19.2, 17.7)
+        fill(cr, DOG_BLACK)
+
+        with Saved(cr):
+            oval(cr, 50, 47, 19.2, 17.7)
+            cr.clip()
+            cr.translate(3.2 * hx, 2.2 * hy)
+            for side in (-1, 1):
+                curve(cr, (50 + side * 6, 33), (50 + side * 12, 31), (50 + side * 17, 36))
+                stroke(cr, DOG_SHEEN, 1.8, 0.8)
+                curve(cr, (50 + side * 10, 53), (50 + side * 12.5, 54), (50 + side * 12.5, 57.5))
+                stroke(cr, DOG_TAN, 2.2)
+                oval(cr, 50 + side * 8.8, 38.6, 2.3, 1.5)
+                fill(cr, DOG_TAN)
+            poly(cr, [(49.5, 27), (50.5, 27), (51.3, 41), (53, 46), (47, 46), (48.7, 41)], close=True)
+            fill(cr, DOG_WHITE)
+
+        with Saved(cr):
+            cr.translate(3.2 * hx, 2.2 * hy)
+            pant = abs(math.sin(t * (9 if p["code"] > 0.5 else 6)))
+            open_ = clamp01(1 - p["night"]) * (0.6 + 0.4 * p["mouth"])
+            if open_ > 0.05:
+                drop = 3 * open_ + 1.5 * p["mouth"]
+                cr.new_path()
+                cr.move_to(41.5, 54)
+                cr.curve_to(44, 56, 46, 56.5, 50, 56.5)
+                cr.curve_to(54, 56.5, 56, 56, 58.5, 54)
+                cr.curve_to(57.5, 58 + drop, 54, 60 + drop, 50, 60 + drop)
+                cr.curve_to(46, 60 + drop, 42.5, 58 + drop, 41.5, 54)
+                cr.close_path()
+                fill(cr, hex_rgb(0x3A1820))
+                for side in (-1, 1):
+                    oval(cr, 50 + side * 5.2, 57.5 + 0.4 * drop, 1.1, 1.3)
+                    fill(cr, DOG_WHITE, 0.9)
+            cr.new_path()
+            cr.move_to(44, 51)
+            cr.curve_to(44, 46.5, 46.5, 44.5, 50, 44.5)
+            cr.curve_to(53.5, 44.5, 56, 46.5, 56, 51)
+            cr.curve_to(56.5, 55, 53.5, 57, 50, 57)
+            cr.curve_to(46.5, 57, 43.5, 55, 44, 51)
+            cr.close_path()
+            fill(cr, DOG_WHITE)
+            for fx, fy in ((45.6, 52.5), (46.6, 54.6), (54.4, 52), (55, 54.2), (53.4, 55.2), (47.3, 47.6)):
+                oval(cr, fx, fy, 0.45, 0.45)
+                fill(cr, hex_rgb(0x8C7468), 0.9)
+            if open_ > 0.05:
+                tongue = clamp01(1 - p["night"]) * (8 + 1.5 * pant * (1 - p["mouth"]))
+                top = 56.5
+                cr.new_path()
+                cr.move_to(46.6, top)
+                cr.curve_to(46, top + 0.5 * tongue, 45.8, top + tongue, 50.6, top + tongue)
+                cr.curve_to(55.4, top + tongue, 54.8, top + 0.5 * tongue, 54, top)
+                cr.close_path()
+                cr.set_source_rgba(*TONGUE, 1)
+                cr.fill_preserve()
+                stroke(cr, hex_rgb(0xB24E66), 0.7)
+                curve(cr, (50.3, top + 1), (50.8, top + 0.5 * tongue), (50.6, top + 0.85 * tongue))
+                stroke(cr, hex_rgb(0xB24E66), 0.7)
+                oval(cr, 48.4, top + 0.45 * tongue, 0.8, 1.6)
+                fill(cr, WHITE, 0.3)
+            else:
+                curve(cr, (46.5, 55), (48.2, 56.8), (50, 54.6))
+                stroke(cr, DOG_INK, 1.0)
+                curve(cr, (50, 54.6), (51.8, 56.8), (53.5, 55))
+                stroke(cr, DOG_INK, 1.0)
+            cr.new_path()
+            cr.move_to(46.2, 49.2)
+            cr.curve_to(46.2, 46.6, 53.8, 46.6, 53.8, 49.2)
+            cr.curve_to(53.8, 51.6, 51.2, 53.4, 50, 53.4)
+            cr.curve_to(48.8, 53.4, 46.2, 51.6, 46.2, 49.2)
+            cr.close_path()
+            fill(cr, DOG_INK)
+            oval(cr, 48.2, 48.3, 1.3, 0.7)
+            fill(cr, WHITE, 0.55)
+            for side in (-1, 1):
+                oval(cr, 50 + side * 1.6, 50.6, 0.9, 0.6)
+                fill(cr, hex_rgb(0x000000), 0.8)
+
+            for side in (-1, 1):
+                cx, cy = 50 + side * 8.8, 43.4
+                if p["happy"] > 0.5:
+                    curve(cr, (cx - 3, cy + 1.5), (cx, cy - 4), (cx + 3, cy + 1.5))
+                    stroke(cr, DOG_RIM, 1.6)
+                elif p["eye_open"] > 0.2:
+                    o = p["eye_open"]
+                    cr.new_path()
+                    cr.move_to(cx - 3.8, cy + 0.3)
+                    cr.curve_to(cx - 2.4, cy - 5.6 * o, cx + 2.4, cy - 5.6 * o, cx + 3.8, cy - 0.3)
+                    cr.curve_to(cx + 2.4, cy + 4.6 * o, cx - 2.4, cy + 4.6 * o, cx - 3.8, cy + 0.3)
+                    cr.close_path()
+                    fill(cr, DOG_EYE)
+                    with Saved(cr):
+                        cr.new_path()
+                        cr.move_to(cx - 3.8, cy + 0.3)
+                        cr.curve_to(cx - 2.4, cy - 5.6 * o, cx + 2.4, cy - 5.6 * o, cx + 3.8, cy - 0.3)
+                        cr.curve_to(cx + 2.4, cy + 4.6 * o, cx - 2.4, cy + 4.6 * o, cx - 3.8, cy + 0.3)
+                        cr.close_path()
+                        cr.clip()
+                        ex, ey = cx + 0.9 * look_x, cy + 0.8 * look_y
+                        oval(cr, ex, ey - 0.2, 2.2, 2.6)
+                        fill(cr, DOG_INK)
+                        if o > 0.6:
+                            oval(cr, ex + 1, ey - 1.3, 0.9, 0.9)
+                            fill(cr, WHITE)
+                    curve(cr, (cx - 4, cy + 0.4), (cx, cy - 6 * o), (cx + 4, cy - 0.4))
+                    stroke(cr, DOG_INK, 1.1)
+                else:
+                    curve(cr, (cx - 3.2, cy), (cx, cy + 3), (cx + 3.2, cy))
+                    stroke(cr, DOG_RIM, 1.4)
+
+
+def held_frame(p):
+    """Where the paws hold the tablet (or the dog's ball): it slides down out of view as p["tablet"] goes to 0."""
     import cairo
 
     hold = cairo.Matrix()
     hold.translate(50, 79 + (1 - p["tablet"]) * 30)
     hold.rotate(math.radians(-4))
-    tap = p["tap"] * math.sin(t * 14)
-    if p["tablet"] > 0.02:
+    return hold
+
+
+BALL_PASS = 0.7
+
+
+def ball_spot(p, t):
+    """The dog's tennis ball: while it works, it flies in an arc from one paw to the other and back, a pass every
+    BALL_PASS s; otherwise it rests between the paws."""
+    hold = held_frame(p)
+    left, right = hold.transform_point(-14, -4.5), hold.transform_point(14, -4.5)
+    n, s = divmod(t / BALL_PASS, 1)
+    a, b = (left, right) if int(n) % 2 == 0 else (right, left)
+    fly = (a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s - 9 * math.sin(math.pi * s))
+    rest = hold.transform_point(-1, 1)
+    k = clamp01(p["code"])
+    return rest[0] + (fly[0] - rest[0]) * k, rest[1] + (fly[1] - rest[1]) * k
+
+
+def draw_ball(cr, x, y, spin):
+    r = 5.6
+    oval(cr, x, y, r, r)
+    cr.set_source_rgba(*hex_rgb(0xD4E84A), 1)
+    cr.fill_preserve()
+    stroke(cr, hex_rgb(0x6F7F1E), 0.8)
+    with Saved(cr):
+        oval(cr, x, y, r, r)
+        cr.clip()
+        cr.translate(x, y)
+        cr.rotate(spin)
+        for side in (-1, 1):
+            curve(cr, (side * 5.8, -4.8), (side * 1, 0), (side * 5.8, 4.8))
+            stroke(cr, WHITE, 1.2, 0.9)
+    oval(cr, x - 1.8, y - 2, 1.5, 1.1)
+    fill(cr, WHITE, 0.45)
+
+
+def draw_held(cr, p, t, dog):
+    """The tablet in its paws (a tennis ball for the dog), or what it hugs while it sleeps: an acorn for the chipmunk,
+    a bone for the dog."""
+    import cairo
+
+    hold = held_frame(p)
+    tap = 0.0 if dog else p["tap"] * math.sin(t * 14)
+    if p["tablet"] > 0.02 and not dog:
         with Faded(cr, p["tablet"]), Saved(cr):
             cr.transform(hold)
             for i, a in enumerate((0.12, 0.2, 0.3)):
@@ -1599,8 +2060,17 @@ def draw_body(cr, p, t):
                     r1 = r0 + 2.5 * (1 - k)
                     poly(cr, [(9 + r0 * math.cos(a), -6 + r0 * math.sin(a)), (9 + r1 * math.cos(a), -6 + r1 * math.sin(a))])
                     stroke(cr, hex_rgb(0xFFE27A), 1.1, 1 - k)
-    if p["tablet"] < 0.98:
-        with Faded(cr, 1 - p["tablet"]):
+    if p["tablet"] < 0.98 and dog:
+        with Faded(cr, (1 - p["tablet"]) * (1 - p["wave"])), Saved(cr):
+            cr.translate(50, 79)
+            for color, width in ((DOG_INK, 2.4), (BONE, 0)):
+                for x, y in ((-9, -1.6), (-9, 1.6), (9, -1.6), (9, 1.6)):
+                    oval(cr, x, y, 2.4, 2.4)
+                    stroke(cr, color, width) if width else fill(cr, color)
+                rounded(cr, -9.5, -1.8, 19, 3.6, 1.2)
+                stroke(cr, color, width) if width else fill(cr, color)
+    elif p["tablet"] < 0.98:
+        with Faded(cr, (1 - p["tablet"]) * (1 - p["wave"])):
             oval(cr, 50, 79, 4.6, 5.4)
             inked(cr, hex_rgb(0xB0672E), 1.4)
             rounded(cr, 44.6, 72, 10.8, 4.6, 2.3)
@@ -1610,9 +2080,27 @@ def draw_body(cr, p, t):
             oval(cr, 48.4, 79.5, 1, 1.8)
             fill(cr, WHITE, 0.35)
     k = clamp01(p["tablet"])
-    for (rx, ry), held in zip([(44.5, 78), (55.5, 78)], [hold.transform_point(-14, 1 + tap), hold.transform_point(14, 1 - tap)]):
-        oval(cr, rx + (held[0] - rx) * k, ry + (held[1] - ry) * k, 3.2 + 0.3 * (1 - k), 4 - (1 - k))
-        inked(cr, FUR_ORANGE, 1.4)
+    # While waiting on us, the right paw rises beside the head and waves.
+    swing = math.radians(25 + 16 * math.sin(t * 9))
+    raised = (66 + 23 * math.sin(swing), 80 - 23 * math.cos(swing))
+    paws = zip([(44.5, 78), (55.5, 78)], [hold.transform_point(-14, 1 + tap), hold.transform_point(14, 1 - tap)])
+    for i, ((rx, ry), held) in enumerate(paws):
+        x, y = rx + (held[0] - rx) * k, ry + (held[1] - ry) * k
+        if i == 1 and p["wave"] > 0.02:
+            x, y = x + (raised[0] - x) * p["wave"], y + (raised[1] - y) * p["wave"]
+            for color, width in ((DOG_INK if dog else INK_BLUE, 8.6 if dog else 7.4), (DOG_TAN if dog else FUR_ORANGE, 5.8 if dog else 4.6)):
+                curve(cr, (60, 82), (x + 2, 80), (x, y))
+                stroke(cr, color, width)
+        grow = 1.3 if dog else 1.0
+        oval(cr, x, y, (3.2 + 0.3 * (1 - k)) * grow, (4 - (1 - k)) * grow)
+        inked(cr, DOG_TAN if dog else FUR_ORANGE, 1.4, DOG_INK if dog else INK_BLUE)
+        if dog:
+            for dx in (-1.4, 1.4):
+                poly(cr, [(x + dx, y + 1.6), (x + dx, y + 4.2)])
+                stroke(cr, DOG_INK, 0.8, 0.7)
+    if dog and p["tablet"] > 0.02:
+        with Faded(cr, p["tablet"]):
+            draw_ball(cr, *ball_spot(p, t), t * 9 * p["code"])
 
 
 def draw_cup(cr, x, y, on=True):
@@ -1630,8 +2118,8 @@ def draw_cup(cr, x, y, on=True):
     stroke(cr, color, 1.2, alpha)
 
 
-def draw_mascot_disk(cr, quotas, pose, t, caffeinated):
-    """The whole round overlay: the dark disk, the quota rings with their percentage and the chipmunk."""
+def draw_mascot_disk(cr, quotas, pose, t, caffeinated, dog=False, weather=None):
+    """The whole round overlay: the dark disk, the quota rings with their percentage and the chipmunk (or the dog)."""
     side = mascot_side(len(quotas))
     c = side / 2
     oval(cr, c, c, c, c)
@@ -1673,7 +2161,7 @@ def draw_mascot_disk(cr, quotas, pose, t, caffeinated):
         cr.show_text(pct)
     with Saved(cr):
         cr.translate(c - MASCOT_DISK / 2, c - MASCOT_DISK / 2)
-        draw_mascot(cr, MASCOT_DISK, pose, t)
+        draw_mascot(cr, MASCOT_DISK, pose, t, dog, weather)
     oval(cr, *cup_badge(side), CUP_RADIUS, CUP_RADIUS)
     fill(cr, (0, 0, 0), 0.7)
     draw_cup(cr, *cup_badge(side), caffeinated)
@@ -1734,8 +2222,10 @@ def dump():
     assert [s["pid"] for s in idle_sessions([{"pid": 1, "status": "idle", "updated": 0}, {"pid": 2, "status": "busy", "updated": 0},
                                              {"pid": 3, "status": "idle", "updated": 3000}], 4000)] == [1]
     assert [mascot_mood(rows, 4000) for rows in ([{"status": "busy", "updated": 0}, {"status": "idle", "updated": 3900}],
-                                                [{"status": "?", "updated": 0}], [{"status": "idle", "updated": 3500}], [])] == [
-        "working", "alert", "idle", "sleeping"]
+                                                [{"status": "?", "updated": 0}], [{"status": "idle", "updated": 3500}], [],
+                                                [{"status": "busy", "updated": 0}, {"status": "waiting", "updated": 0}],
+                                                [{"status": "busy", "updated": 0}, {"status": "?", "updated": 0}])] == [
+        "working", "sleeping", "idle", "sleeping", "alert", "working"]
     ts = lambda s: datetime.strptime(s, "%Y-%m-%d %H:%M").timestamp()
     assert [workday_section(ts("2026-12-10 10:00"), ts(d)) for d in ("2026-12-03 12:00", "2026-12-04 09:00", "2026-12-05 09:00",
                                                                      "2026-12-07 09:00", "2026-12-09 09:00", "2026-12-10 08:00")] == [0, 1, 1, 2, 4, 4]
@@ -1745,6 +2235,19 @@ def dump():
     assert [quota_letter({"id": i, "label": "x"}) for i in ("five_hour", "seven_day", "seven_day_opus", "other")] == ["S", "W", "O", "X"]
     assert trimmed([(0, 0), (4, 0), (4, 4)], 0.75) == [(0, 0), (4, 0), (4, 2.0)] and trimmed([(0, 0), (2, 0)], 1) == [(0, 0), (2, 0)]
     assert mix_poses(base_pose(), mascot_pose("sleeping", 1), 0.5)["night"] == 0.5
+    try:
+        import cairo
+    except ImportError:
+        cairo = None
+    if cairo:
+        cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 200, 200))
+        rings = [{"id": "five_hour", "label": "", "pct": 42, "resets_at": None}, {"id": "seven_day", "label": "", "pct": 63, "resets_at": None}]
+        for dog in (False, True):
+            for mood in ("working", "alert", "idle", "sleeping"):
+                for weather in [None] + [{"kind": k, "day": d, "wind": 30} for k in WEATHER_KINDS for d in (True, False)]:
+                    draw_mascot_disk(cr, rings, mascot_pose(mood, 7.02), 7.02, False, dog, weather)
+    assert [weather_kind(c) for c in (0, 2, 3, 45, 53, 81, 73, 86, 95, 42)] == [
+        "clear", "partly", "cloudy", "fog", "rain", "rain", "snow", "snow", "storm", "cloudy"]
     assert order_folders(["/a", "/b", "/c"], "/", "/b") == ["/", "/a", "/b", "/c"]
     assert order_folders(["/a", "/b"], "/gone-for-good", "/b") == ["/b", "/a"] and order_folders(["/a"], None, None) == ["/a"]
     assert herdr_pane_id('{"id": "1", "result": {"root_pane": {"pane_id": "p_3"}}}') == "p_3" and herdr_pane_id("error") is None
@@ -1853,6 +2356,7 @@ def run_gui():
     class Overlay:
         def __init__(self):
             self.config = self.load_config()
+            self.disk_city = self.config.get("weather_city")
             self.targets = available_targets()
             set_language(self.config.get("language"))
             self.ledger = Ledger()
@@ -1876,6 +2380,9 @@ def run_gui():
             self.artifacts = []
             self.linear = None
             self.next_extras = 0
+            self.next_weather = 0
+            self.weather = None
+            self.weather_missing = None
             self.extras = []
             self.autostart_items = []
             self.extras_state = None
@@ -1957,7 +2464,27 @@ def run_gui():
             except (OSError, ValueError):
                 return {}
 
+        def adopt_disk_city(self):
+            """Takes the weather_city of config.json when it was edited by hand since the overlay last read or wrote it."""
+            try:
+                disk = json.loads(CONFIG_FILE.read_text())
+            except (OSError, ValueError):
+                return
+            city = disk.get("weather_city") if isinstance(disk, dict) else self.disk_city
+            if city != self.disk_city:
+                self.disk_city = city
+                if city is None:
+                    self.config.pop("weather_city", None)
+                else:
+                    self.config["weather_city"] = city
+                self.weather = None
+                self.weather_missing = None
+                self.next_weather = 0
+                GLib.idle_add(lambda: self.rebuild_menus() and False)
+
         def save_config(self):
+            self.adopt_disk_city()
+            self.disk_city = self.config.get("weather_city")
             try:
                 CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
                 CONFIG_FILE.touch(mode=0o600)
@@ -1994,16 +2521,23 @@ def run_gui():
                 item.connect("activate", lambda _i, code=code: GLib.idle_add(self.pick_language, code))
                 languages.append(item)
             displays = Gtk.Menu()
-            for label, mascot in ((tr("Panneau", "Panel"), False), (tr("Tamia", "Chipmunk"), True)):
+            for label, display in ((tr("Panneau", "Panel"), "panel"), (tr("Tamia", "Chipmunk"), "mascot"), ("Telula", "telula")):
                 item = Gtk.CheckMenuItem(label=label)
                 item.set_draw_as_radio(True)
-                item.set_active(mascot == self.mascot())
-                if mascot and not has_pycairo():
+                item.set_active(display == self.display())
+                if display != "panel" and not has_pycairo():
                     item.set_sensitive(False)
                     item.set_tooltip_text(tr("Installez python3-gi-cairo (Debian / Ubuntu) ou python-cairo (Arch)",
                                              "Install python3-gi-cairo (Debian / Ubuntu) or python-cairo (Arch)"))
-                item.connect("activate", lambda _i, mascot=mascot: GLib.idle_add(self.pick_display, mascot))
+                item.connect("activate", lambda _i, display=display: GLib.idle_add(self.pick_display, display))
                 displays.append(item)
+            displays.append(Gtk.SeparatorMenuItem())
+            city = weather_city(self.config)
+            found = "" if self.weather_missing != city else tr(" (introuvable)", " (not found)")
+            item = Gtk.MenuItem(label=tr("Météo : ", "Weather: ") + city + found + "…" if city else tr("Météo…", "Weather…"))
+            item.set_sensitive(has_pycairo())
+            item.connect("activate", lambda _i: GLib.idle_add(self.pick_weather_city))
+            displays.append(item)
             targets = Gtk.Menu()
             for target in self.targets:
                 item = Gtk.CheckMenuItem(label=launch_target_label(target))
@@ -2098,12 +2632,18 @@ def run_gui():
             for _arts, _skills, routines_menu in self.extras:
                 self.fill_routines(routines_menu)
 
-        def mascot(self):
-            return self.config.get("display") == "mascot" and has_pycairo()
+        def display(self):
+            """"panel", "mascot" (the chipmunk, Tamia) or "telula" (the dog); both round ones need cairo."""
+            chosen = self.config.get("display")
+            return chosen if chosen in ("mascot", "telula") and has_pycairo() else "panel"
 
-        def pick_display(self, mascot):
-            if mascot != self.mascot():
-                self.config["display"] = "mascot" if mascot else "panel"
+        def mascot(self):
+            return self.display() != "panel"
+
+        def pick_display(self, display):
+            self.next_weather = 0
+            if display != self.display():
+                self.config["display"] = display
                 self.save_config()
                 self.rebuild_menus()
                 self.render()
@@ -2691,11 +3231,65 @@ def run_gui():
                     GLib.idle_add(self.quota_done, rows, err, retry_after)
 
                 threading.Thread(target=work, daemon=True).start()
+            if now >= self.next_weather and self.mascot():
+                self.adopt_disk_city()
+                self.next_weather = now + 7200
+                city = weather_city(self.config)
+                if city:
+                    threading.Thread(target=lambda: GLib.idle_add(self.weather_done, city, fetch_weather(city)), daemon=True).start()
+                else:
+                    self.weather = None
             if not self.loading:
                 self.ledger.scan()
                 self.sessions = self.scanner.scan(self.ledger, now)
             self.render()
             return True
+
+        def weather_done(self, city, weather):
+            if city != weather_city(self.config):
+                return False
+            if weather is None:
+                self.next_weather = time.time() + 300
+                return False
+            self.weather = {**weather, "city": city} if weather else None
+            missing = None if weather else city
+            if missing != self.weather_missing:
+                self.weather_missing = missing
+                self.rebuild_menus()
+            return False
+
+        def pick_weather_city(self):
+            dialog = Gtk.Dialog(title=tr("Météo", "Weather"), transient_for=self.win)
+            box = dialog.get_content_area()
+            box.set_spacing(8)
+            box.set_border_width(12)
+            text = Gtk.Label(label=tr("La ville dont Tamia et Telula montrent la météo (via Open-Meteo).\nLaissez vide pour ne pas l'afficher.",
+                                      "The city whose weather Tamia and Telula show (from Open-Meteo).\nLeave it empty not to show it."), xalign=0)
+            box.add(text)
+            entry = Gtk.Entry()
+            entry.set_text(weather_city(self.config))
+            entry.set_placeholder_text("Biarritz")
+            entry.set_activates_default(True)
+            box.add(entry)
+            dialog.add_button(tr("Annuler", "Cancel"), Gtk.ResponseType.CANCEL)
+            dialog.add_button("OK", Gtk.ResponseType.OK)
+            dialog.set_default_response(Gtk.ResponseType.OK)
+            dialog.show_all()
+            ok = dialog.run() == Gtk.ResponseType.OK
+            city = entry.get_text().strip()
+            dialog.destroy()
+            if ok:
+                self.adopt_disk_city()
+                if city:
+                    self.config["weather_city"] = city
+                else:
+                    self.config.pop("weather_city", None)
+                self.save_config()
+                self.weather = None
+                self.weather_missing = None
+                self.next_weather = 0
+                self.rebuild_menus()
+            return False
 
         def label(self, text, *classes, ellipsize=True, xalign=0.0):
             lb = Gtk.Label(label=text, xalign=xalign)
@@ -2926,11 +3520,16 @@ def run_gui():
             if window and pointer:
                 _, mx, my, _ = window.get_device_position(pointer)
                 self.blend.follow(mx - side / 2, my - side / 2, t, pose)
-            draw_mascot_disk(cr, quotas, pose, t, self.awake_cookie is not None)
+            draw_mascot_disk(cr, quotas, pose, t, self.awake_cookie is not None, self.display() == "telula", self.weather if weather_city(self.config) else None)
             return False
 
         def mascot_tooltip(self, now):
-            lines = [tr("Tamia : ", "Chipmunk: ") + mood_label(mascot_mood(self.sessions, now))]
+            name = "Telula" if self.display() == "telula" else tr("Tamia", "Chipmunk")
+            lines = [name + tr(" : ", ": ") + mood_label(mascot_mood(self.sessions, now))]
+            if self.weather_missing:
+                lines.append(tr("Météo : ville introuvable (", "Weather: city not found (") + self.weather_missing + ")")
+            if self.weather:
+                lines.append(tr("Météo à ", "Weather in ") + self.weather["city"] + tr(" : ", ": ") + weather_label(self.weather["kind"]))
             lines += [f"{quota_label(q)}{tr(' :', ':')} {q['pct']:.0f} % {fmt_reset(q['resets_at'], now)}" for q in self.mascot_quotas() if q["pct"] >= 0]
             lines += [f"{s['project']} — {status_label(s['status'])}" + (f" — {shorten(s['title'], 50)}" if s["title"] else "")
                       for s in self.sessions[:6]]
