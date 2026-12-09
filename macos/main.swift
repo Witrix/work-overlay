@@ -1391,10 +1391,10 @@ func blink(_ t: Double, every: Double = 3.7) -> Double {
 struct Pose {
     var bob = 0.0, squash = 0.0, tailBase = 0.0, tailTip = 0.0, tilt = 0.0
     var eyeOpen = 1.0, lookX = 0.0, lookY = 0.0, happy = 0.0, mouth = 0.0, ear = 0.0
-    var tablet = 1.0, glow = 0.25, tap = 0.0, code = 0.0, night = 0.0, alert = 0.0, zzz = 0.0
+    var tablet = 1.0, glow = 0.25, tap = 0.0, code = 0.0, night = 0.0, alert = 0.0, zzz = 0.0, facing = 1.0
 
     static let keys: [WritableKeyPath<Pose, Double>] = [\.bob, \.squash, \.tailBase, \.tailTip, \.tilt, \.eyeOpen, \.lookX, \.lookY,
-                                                        \.happy, \.mouth, \.ear, \.tablet, \.glow, \.tap, \.code, \.night, \.alert, \.zzz]
+                                                        \.happy, \.mouth, \.ear, \.tablet, \.glow, \.tap, \.code, \.night, \.alert, \.zzz, \.facing]
     static func mix(_ a: Pose, _ b: Pose, _ k: Double) -> Pose {
         var r = a
         for key in keys { r[keyPath: key] = a[keyPath: key] + (b[keyPath: key] - a[keyPath: key]) * k }
@@ -1486,6 +1486,33 @@ final class MoodBlend {
         last = k >= 1 ? mascotPose(m, t) : Pose.mix(start, mascotPose(m, t), k * k * (3 - 2 * k))
         return last
     }
+
+    private var mouse = CGPoint.zero
+    private var movedAt = -100.0
+    private var lastT = 0.0
+    private var attention = 0.0, gazeX = 0.0, gazeY = 0.0, facing = 1.0, faceTarget = 1.0
+
+    // While the mouse moves (and for 4 s after), the chipmunk looks at it, and turns around when it passes on its left.
+    func follow(_ m: CGPoint, from c: CGPoint, t: Double, pose p: inout Pose) {
+        if hypot(m.x - mouse.x, m.y - mouse.y) > 1 {
+            mouse = m
+            movedAt = t
+        }
+        let dt = min(0.1, max(0, t - lastT))
+        lastT = t
+        func ease(_ v: inout Double, _ target: Double, _ rate: Double) { v += (target - v) * min(1, dt * rate) }
+        let dx = Double(m.x - c.x), dy = Double(c.y - m.y)
+        let awake = t - movedAt < 4 && p.night < 0.5
+        ease(&attention, awake ? 1 : 0, 3)
+        if !awake || dx > 30 { faceTarget = 1 } else if dx < -30 { faceTarget = -1 }
+        ease(&facing, faceTarget, 6)
+        ease(&gazeX, max(-1, min(1.2, dx * faceTarget / 120)), 10)
+        ease(&gazeY, max(-1, min(1.2, dy / 120)), 10)
+        p.lookX += (1.4 * gazeX - p.lookX) * attention
+        p.lookY += (1.4 * gazeY - p.lookY) * attention
+        p.tilt += 7 * gazeY * attention
+        p.facing = facing
+    }
 }
 
 // The chipmunk of the logo, drawn in a 100 × 100 box and moved by the clock.
@@ -1531,7 +1558,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
 
     var body = scene
     body.translateBy(x: 50, y: 100 + p.bob)
-    body.scaleBy(x: 1 + p.squash, y: 1 - p.squash)
+    body.scaleBy(x: (1 + p.squash) * p.facing, y: 1 - p.squash)
     body.translateBy(x: -50, y: -100)
 
     let tailRoot = CGPoint(x: 42, y: 78)
@@ -1586,7 +1613,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
         streak(head, Path { $0.move(to: CGPoint(x: 60.5, y: 44.5)); $0.addQuadCurve(to: CGPoint(x: 66.5, y: 44.5), control: CGPoint(x: 63.5, y: 39)) }, inkBlue, 1.6)
         head.fill(oval(67, 51, 3, 1.6), with: .color(earPink.opacity(0.8)))
     } else if p.eyeOpen > 0.2 {
-        let ex = 63.5 + 0.8 * p.lookX, ey = 43 + 0.8 * p.lookY
+        let ex = 63.5 + p.lookX, ey = 43 + p.lookY
         head.fill(oval(ex, ey, 3.3, 3.9 * p.eyeOpen), with: .color(inkBlue))
         if p.eyeOpen > 0.6 {
             head.fill(oval(ex + 1.1, ey - 1.4, 1.1, 1.1), with: .color(.white))
@@ -1649,7 +1676,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
         let glyphs = ["{ }", "</>", "01", "λ", "( )", ";", "=>"]
         for i in 0..<glyphs.count {
             let q = frac(t * 0.38 + Double(i) / Double(glyphs.count))
-            let x = 84 + 5 * q + 3 * sin(Double(i) * 2.1 + q * 5)
+            let x = 50 + (34 + 5 * q + 3 * sin(Double(i) * 2.1 + q * 5)) * p.facing
             let y = 66 - q * 46
             let a = p.code * sin(q * .pi) * 0.9
             let text = Text(glyphs[i]).font(.system(size: 4.5 + 2.5 * q, weight: .bold, design: .monospaced))
@@ -1673,7 +1700,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
         let pop = 0.85 + 0.15 * abs(sin(t * 6))
         var bubble = scene
         bubble.opacity = p.alert
-        bubble.translateBy(x: 77, y: 21)
+        bubble.translateBy(x: 50 + 27 * p.facing, y: 21)
         bubble.rotate(by: .degrees(12 * sin(t * 9)))
         bubble.scaleBy(x: pop, y: pop)
         var halo = bubble
@@ -1731,10 +1758,9 @@ struct MascotView: View {
     @ObservedObject var store: Store
     @State private var blend = MoodBlend()
     var body: some View {
-        let quotas = Array((store.quotas.isEmpty ? placeholderQuotas : store.quotas).prefix(4))
+        let quotas = (store.quotas.isEmpty ? placeholderQuotas : store.quotas).filter { $0.id == "five_hour" || $0.id == "seven_day" }
         let mood = mascotMood(store.sessions, now: store.now)
         let side = mascotDisk + 2 * (7 + CGFloat(max(quotas.count, 1) - 1) * ringStep + ringWidth / 2 + 4)
-        let working = store.sessions.filter { $0.status == "busy" }
         VStack(spacing: 6) {
             ZStack {
                 Circle().fill(Color.black.opacity(0.45))
@@ -1764,7 +1790,11 @@ struct MascotView: View {
                 TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
                     Canvas { ctx, size in
                         let t = tl.date.timeIntervalSinceReferenceDate
-                        drawMascot(ctx, size: size, pose: blend.pose(mood, t), t: t)
+                        var pose = blend.pose(mood, t)
+                        if let f = (NSApp.delegate as? AppDelegate)?.panel?.frame {
+                            blend.follow(NSEvent.mouseLocation, from: CGPoint(x: f.midX, y: f.maxY - 4 - side / 2), t: t, pose: &pose)
+                        }
+                        drawMascot(ctx, size: size, pose: pose, t: t)
                     }
                 }
                 .frame(width: mascotDisk, height: mascotDisk)
@@ -1778,11 +1808,11 @@ struct MascotView: View {
             .frame(width: side, height: side)
             .allowsHitTesting(false)
             .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
-            if !working.isEmpty {
+            if !store.sessions.isEmpty {
                 VStack(spacing: 4) {
-                    ForEach(working.prefix(compactSessions)) { SessionLine(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
-                    if working.count > compactSessions {
-                        let more = working.count - compactSessions
+                    ForEach(store.sessions.prefix(compactSessions)) { SessionLine(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
+                    if store.sessions.count > compactSessions {
+                        let more = store.sessions.count - compactSessions
                         Text("+ \(more) session\(more > 1 ? "s" : "")").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                     }
                 }
