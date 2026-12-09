@@ -1251,8 +1251,9 @@ class MoodBlend:
         self.last = target if k >= 1 else mix_poses(self.start, target, k * k * (3 - 2 * k))
         return self.last
 
-    def follow(self, dx, dy, t, p):
-        """(dx, dy): the mouse from the centre of the face, y down. While it moves, and for 4 s after, the head follows it."""
+    def follow(self, dx, dy, t, p, always=False):
+        """(dx, dy): the mouse from the centre of the face, y down. While it moves, and for 4 s after, the head follows it;
+        with always, as long as it is awake (the cat)."""
         if math.hypot(dx - self.mouse[0], dy - self.mouse[1]) > 1:
             self.mouse = (dx, dy)
             self.moved_at = t
@@ -1260,7 +1261,7 @@ class MoodBlend:
         self.last_t = t
         d = max(1.0, math.hypot(dx, dy))
         reach = min(1.0, d / 90)
-        self.attention += ((1.0 if t - self.moved_at < 4 and p["night"] < 0.5 else 0.0) - self.attention) * min(1, dt * 3)
+        self.attention += ((1.0 if (always or t - self.moved_at < 4) and p["night"] < 0.5 else 0.0) - self.attention) * min(1, dt * 3)
         self.gaze_x += (dx / d * reach - self.gaze_x) * min(1, dt * 8)
         self.gaze_y += (dy / d * reach - self.gaze_y) * min(1, dt * 8)
         a = self.attention
@@ -1528,12 +1529,13 @@ def draw_mascot(cr, size, p, t, dog=False, weather=None, cat=False):
         oval(cr, 50, 50, 50, 50)
         cr.set_source(gradient)
         cr.fill_preserve()
-        if dog:
+        if dog or cat:
             with Saved(cr):
                 cr.clip()
-                draw_seaside(cr, p, t, weather)
+                (draw_seaside if dog else draw_window_view)(cr, p, t, weather)
             oval(cr, 50, 50, 50, 50)
-        cr.set_source_rgba(*hex_rgb(0x070A18), 0 if dog else 0.55 * p["night"])
+        tamia_room = not dog and not cat
+        cr.set_source_rgba(*hex_rgb(0x070A18), 0.55 * p["night"] if tamia_room else 0)
         cr.fill()
         if p["alert"] > 0.02:
             pulse = 0.5 + 0.5 * math.sin(t * 5)
@@ -1541,7 +1543,7 @@ def draw_mascot(cr, size, p, t, dog=False, weather=None, cat=False):
         oval(cr, 50, 50, 50, 50)
         cr.clip()
 
-        if p["night"] > 0.01 and not dog:
+        if p["night"] > 0.01 and tamia_room:
             for i, (sx, sy) in enumerate([(18, 30), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (76, 14)]):
                 r = 0.6 + 0.4 * (i % 3)
                 oval(cr, sx, sy, r, r)
@@ -1553,7 +1555,7 @@ def draw_mascot(cr, size, p, t, dog=False, weather=None, cat=False):
                 fill(cr, hex_rgb(0x0E1220))
 
         dim = 1 - 0.6 * p["night"]
-        win_alpha = (0.22 + 0.2 * p["code"]) * dim * (0 if dog else 1)
+        win_alpha = (0.22 + 0.2 * p["code"]) * dim * (1 if tamia_room else 0)
         rounded(cr, 22, 10, 56, 34, 4)
         stroke(cr, SCREEN_CYAN, 1.5, win_alpha)
         for i in range(3):
@@ -1570,9 +1572,9 @@ def draw_mascot(cr, size, p, t, dog=False, weather=None, cat=False):
                 indent = (n * 7) % 3 * 4
                 w = 8 + (n * 13) % 5 * 3.5
                 poly(cr, [(27 + indent, y), (27 + indent + w, y)])
-                stroke(cr, SCREEN_CYAN, 1.6, (0.14 + 0.22 * p["code"]) * clamp01((y - 19) / 4) * dim * (0 if dog else 1))
+                stroke(cr, SCREEN_CYAN, 1.6, (0.14 + 0.22 * p["code"]) * clamp01((y - 19) / 4) * dim * (1 if tamia_room else 0))
 
-        if weather and not dog:
+        if weather and tamia_room:
             kind = weather["kind"]
             draw_weather(cr, kind, weather["wind"], p["night"], t, 0.0 if kind == "clear" else 0.55)
 
@@ -1590,7 +1592,7 @@ def draw_mascot(cr, size, p, t, dog=False, weather=None, cat=False):
             if not cat:
                 draw_held(cr, p, t, dog)
 
-        if p["code"] > 0.02 and not dog:
+        if p["code"] > 0.02 and tamia_room:
             for i, glyph in enumerate(["{ }", "</>", "01", "λ", "( )", ";", "=>"]):
                 q = frac(t * 0.38 + i / 7)
                 a = p["code"] * math.sin(q * math.pi) * 0.9
@@ -1698,6 +1700,156 @@ def draw_seaside(cr, p, t, weather=None):
             fill(cr, hex_rgb(0xFBE7B5), night_sky)
 
     draw_weather(cr, kind, wind, dark, t)
+
+
+WINDOW_GLASS = (14, 6, 72, 60)
+
+
+def window_dark(p, weather):
+    """How dark it is at Shuby's window: night in the configured city, or Shuby asleep."""
+    return max(p["night"], 0.0 if not weather or weather["day"] else 1.0)
+
+
+def draw_window_view(cr, p, t, weather=None):
+    """Shuby's background: a window over the hills with the weather of the configured city (sunny without one), a wooden
+    sill with a plant, and a butterfly fluttering outside by fair days. The room gets dark at night there, and while
+    Shuby sleeps."""
+    import cairo
+
+    kind = weather["kind"] if weather else "clear"
+    wind = weather["wind"] if weather else 10.0
+    dark = window_dark(p, weather)
+    wall = cairo.LinearGradient(0, 0, 0, 100)
+    wall.add_color_stop_rgb(0, *hex_rgb(0x463C48))
+    wall.add_color_stop_rgb(1, *hex_rgb(0x2B2631))
+    cr.rectangle(0, 0, 100, 100)
+    cr.set_source(wall)
+    cr.fill()
+
+    with Saved(cr):
+        cr.rectangle(*WINDOW_GLASS)
+        cr.clip()
+        top, bottom = SKIES[kind]
+        sky = cairo.LinearGradient(0, 6, 0, 66)
+        sky.add_color_stop_rgb(0, *hex_rgb(top))
+        sky.add_color_stop_rgb(1, *hex_rgb(bottom))
+        cr.rectangle(*WINDOW_GLASS)
+        cr.set_source(sky)
+        cr.fill()
+        sun = (1 - dark) * (kind in ("clear", "partly"))
+        if sun > 0.01:
+            with Faded(cr, sun):
+                for r, a in ((15, 0.12), (11.5, 0.2), (8.5, 0.35)):
+                    oval(cr, 28, 20, r, r)
+                    fill(cr, hex_rgb(0xFFF6CF), a)
+                for i in range(10):
+                    a = t * 0.25 + i / 10 * 2 * math.pi
+                    poly(cr, [(28 + 8.5 * math.cos(a), 20 + 8.5 * math.sin(a)), (28 + 11 * math.cos(a), 20 + 11 * math.sin(a))])
+                    stroke(cr, hex_rgb(0xFFE9A0), 1.1, 0.8)
+                oval(cr, 28, 20, 6, 6)
+                fill(cr, hex_rgb(0xFFF1B8))
+        oval(cr, 30, 70, 34, 14)
+        fill(cr, hex_rgb(0x6E9F62))
+        oval(cr, 76, 72, 30, 15)
+        fill(cr, hex_rgb(0x5B8C54))
+        cr.rectangle(*WINDOW_GLASS)
+        fill(cr, hex_rgb(0x070A18), 0.75 * dark)
+        stars = dark * {"clear": 1.0, "partly": 0.7}.get(kind, 0.0)
+        if stars > 0.01:
+            for i, (sx, sy) in enumerate([(20, 30), (34, 12), (80, 40), (18, 48), (64, 10), (82, 22), (52, 26)]):
+                r = 0.6 + 0.4 * (i % 3)
+                oval(cr, sx, sy, r, r)
+                fill(cr, WHITE, stars * (0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * 1.7 + i * 2.3))))
+            with Saved(cr):
+                cr.new_path()
+                cr.rectangle(0, 0, 100, 100)
+                cr.new_sub_path()
+                cr.arc(30.5, 16.2, 4.4, 0, 2 * math.pi)
+                cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+                cr.clip()
+                oval(cr, 28, 18, 5, 5)
+                fill(cr, hex_rgb(0xFBE7B5), stars)
+        draw_weather(cr, kind, wind, dark, t)
+        shown = butterfly_shown(p, weather)
+        if shown > 0.01:
+            with Faded(cr, shown):
+                draw_butterfly(cr, *butterfly_spot(t), t)
+        sheen = cairo.LinearGradient(14, 6, 44, 40)
+        sheen.add_color_stop_rgba(0, 1, 1, 1, 0.12)
+        sheen.add_color_stop_rgba(1, 1, 1, 1, 0)
+        cr.rectangle(*WINDOW_GLASS)
+        cr.set_source(sheen)
+        cr.fill()
+
+    wood, shade = hex_rgb(0xEDE4D6), hex_rgb(0xA99C8A)
+    x, y, w, h = WINDOW_GLASS
+    cr.rectangle(x - 1.6, y - 1.6, w + 3.2, h + 3.2)
+    stroke(cr, wood, 3.2)
+    cr.rectangle(x - 3.3, y - 3.3, w + 6.6, h + 6.6)
+    stroke(cr, shade, 0.6)
+    for line in ([(50, 6), (50, 66)], [(14, 34), (86, 34)]):
+        poly(cr, line)
+        stroke(cr, wood, 2.2)
+
+    rounded(cr, 6, 65, 88, 6, 1.5)
+    fill(cr, hex_rgb(0x9C6B45))
+    cr.rectangle(6, 65, 88, 1.6)
+    fill(cr, hex_rgb(0xC08A5E))
+    cr.rectangle(8, 71, 84, 1.4)
+    fill(cr, hex_rgb(0x5E3E28))
+
+    with Saved(cr):
+        cr.translate(80, 58)
+        cr.rotate(math.radians(3 * math.sin(t * 0.8)))
+        for angle, length in ((-50, 9), (-20, 11), (10, 10.5), (40, 8.5), (-75, 7)):
+            with Saved(cr):
+                cr.rotate(math.radians(angle))
+                oval(cr, 0, -length / 2, 2.2, length / 2)
+                fill(cr, hex_rgb(0x4F9A55))
+                poly(cr, [(0, -1), (0, -length + 1.5)])
+                stroke(cr, hex_rgb(0x2F6B38), 0.5)
+    poly(cr, [(75.5, 58), (84.5, 58), (83, 65.2), (77, 65.2)], close=True)
+    fill(cr, hex_rgb(0xC0663F))
+    cr.rectangle(75, 57.2, 10, 2)
+    fill(cr, hex_rgb(0xD47A50))
+
+    cr.rectangle(0, 0, 100, 100)
+    fill(cr, hex_rgb(0x070A18), 0.55 * dark)
+
+
+def butterfly_spot(t):
+    """The butterfly outside the window: it flutters around the panes."""
+    return 50 + 26 * math.sin(t * 0.29) + 4 * math.sin(t * 1.3), 26 + 11 * math.sin(t * 0.47 + 1) + 2 * math.sin(t * 2.1)
+
+
+def butterfly_shown(p, weather):
+    """It shows only by fair days, and fades at night and in rain, snow, fog or storms."""
+    kind = weather["kind"] if weather else "clear"
+    return (1 - window_dark(p, weather)) * (kind in ("clear", "partly", "cloudy"))
+
+
+def draw_butterfly(cr, x, y, t):
+    flap = 0.25 + 0.75 * abs(math.sin(t * 12))
+    edge, body = hex_rgb(0x5A3A1E), hex_rgb(0x3A2615)
+    with Saved(cr):
+        cr.translate(x, y)
+        cr.rotate(math.radians(12 * math.sin(t * 1.3)))
+        cr.scale(1.4, 1.4)
+        for side in (-1, 1):
+            with Saved(cr):
+                cr.scale(side * flap, 1)
+                for (wx, wy, rx, ry), color in (((2.2, -1.6, 2.4, 2), 0xF6A13A), ((1.7, 1.4, 1.6, 1.5), 0xF7C948)):
+                    oval(cr, wx, wy, rx, ry)
+                    cr.set_source_rgba(*hex_rgb(color), 1)
+                    cr.fill_preserve()
+                    stroke(cr, edge, 0.4)
+                oval(cr, 2.8, -2, 0.6, 0.6)
+                fill(cr, WHITE, 0.8)
+        oval(cr, 0, 0, 0.55, 2.2)
+        fill(cr, body)
+        for side in (-1, 1):
+            curve(cr, (0, -2), (side * 0.6, -3.6), (side * 1.4, -4))
+            stroke(cr, body, 0.35)
 
 
 def draw_weather(cr, kind, wind, dark, t, clouds=1.0):
@@ -2051,7 +2203,7 @@ def quad_to(cr, control, end):
 
 
 def draw_cat(cr, p, t):
-    """Shuby, the cat of the "Shuby" display, in Tamia's room: sitting up while sessions run, curled up in a ball when it sleeps."""
+    """Shuby, the cat of the "Shuby" display, in front of its window: sitting up while sessions run, curled up in a ball when it sleeps."""
     curl = clamp01(p["zzz"])
     if curl < 0.99:
         with Faded(cr, 1 - curl):
@@ -2099,18 +2251,11 @@ def draw_sitting_cat(cr, p, t):
         fur_oval(cr, 50, 77, 11.5, 8.5, 10, 0.1)
         fill(cr, CAT_WHITE)
 
-    # While it plays, its head and its eyes follow the yarn ball.
-    bx, by = yarn_spot(p, t)
-    gx, gy = max(-1.0, min(1.0, (bx - 50) / 12)), max(-1.0, min(1.0, (by - 62) / 12))
-
-    def toward(value, target):
-        return value + (target - value) * play
-
-    hx, hy = toward(p["head_x"], gx), toward(p["head_y"], gy)
-    look_x, look_y = toward(p["look_x"], 1.3 * gx), toward(p["look_y"], 1.3 * gy)
+    # Its head and its eyes always follow the mouse (see MoodBlend.follow).
+    hx, hy, look_x, look_y = p["head_x"], p["head_y"], p["look_x"], p["look_y"]
     with Saved(cr):
         cr.translate(50, 66)
-        cr.rotate(math.radians(toward(p["tilt"], 7 * gx)))
+        cr.rotate(math.radians(p["tilt"]))
         cr.translate(-50, -66)
         cr.translate(1.5 * hx, 1.2 * hy)
         for side in (-1, 1):
@@ -2195,9 +2340,9 @@ def draw_sitting_cat(cr, p, t):
                     with Saved(cr):
                         oval(cr, cx, cy, 4.2, 4 * o)
                         cr.clip()
-                        # When a session waits on you, it looks right at you with big round pupils and bright highlights.
+                        # When a session waits on you, its pupils grow big and round, with bright highlights.
                         cute = clamp01(p["wave"])
-                        ex, ey = cx + 0.9 * look_x * (1 - cute), cy + 0.8 * look_y * (1 - cute)
+                        ex, ey = cx + 0.9 * look_x, cy + 0.8 * look_y
                         oval(cr, ex, ey, 1.3 + 1.4 * play + 1.9 * cute, 3.4 * o)
                         fill(cr, CAT_INK)
                         if o > 0.6:
@@ -3978,7 +4123,7 @@ def run_gui():
             pointer = Gdk.Display.get_default().get_default_seat().get_pointer()
             if window and pointer:
                 _, mx, my, _ = window.get_device_position(pointer)
-                self.blend.follow(mx - side / 2, my - side / 2, t, pose)
+                self.blend.follow(mx - side / 2, my - side / 2, t, pose, self.display() == "shuby")
             draw_mascot_disk(cr, quotas, pose, t, self.awake_cookie is not None, self.display() == "telula",
                              self.weather if weather_city(self.config) else None, self.display() == "shuby")
             return False

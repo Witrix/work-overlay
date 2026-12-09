@@ -108,18 +108,19 @@ The same menu opens from the `⋯` button in the panel header. It also has:
   right corner keeps the display awake, like the panel's button (orange while it does). Below it, the sessions
   are listed as in the panel: the first 3 when it is collapsed, all of them with their details when
   it is expanded. The chevron under the list toggles between the two, like the panel's. Hover the chipmunk for the details, click it
-  for the menu, drag it to move it. **Shuby** is exactly the same overlay, in the same dark room, with a long-haired
-  tortoiseshell tabby cat in place of the chipmunk: green eyes, white chin and bib, a red bow and a fluffy ringed tail.
+  for the menu, drag it to move it. **Shuby** is the same overlay with a long-haired tortoiseshell tabby cat in place
+  of the chipmunk, sitting on a window sill next to a plant: green eyes, white chin and bib, a red bow and a fluffy ringed tail.
   Instead of the tablet, it plays with a yarn ball while a session works: it swipes it across the floor with one paw,
-  the ball hops and rolls, its loose end trailing, and the other paw swipes it back; its head follows the ball, its
-  pupils widen and its tail swishes. When a session waits on you, it scratches at your screen with both paws in turn,
-  claws out. When it sleeps, it curls up in a ball on the floor, its tail wrapped around it. **Telula** is the same overlay with a black tricolour miniature American shepherd in
+  the ball hops and rolls, its loose end trailing, and the other paw swipes it back; its pupils widen and its tail
+  swishes. Unlike Tamia, it always follows the mouse with its head and its eyes, as long as it is awake. When a session waits on you, it scratches at your screen with both paws in turn,
+  claws out. When it sleeps, it curls up in a ball on the floor, its tail wrapped around it. Through the window, the sky
+  shows the weather of the city set with **Météo…**, like Telula's, and by fair days a butterfly flutters outside. **Telula** is the same overlay with a black tricolour miniature American shepherd in
   place of the chipmunk, in front of the sea: tongue out while it pants and a wagging tail. Instead of the tablet, it
   passes a tennis ball from one paw to the other while a session works, following it with its head, and it hugs a
   bone when it sleeps. The sky shows the weather of the city set with **Météo…** in the **Affichage** menu (sun, clouds,
   fog, rain, snow or storm, and the night there), read from [Open-Meteo](https://open-meteo.com) every 2 hours; only
-  the city name is sent. Without a city, the sky stays sunny. Tamia and Shuby keep their dark room, with the clouds, rain, snow,
-  fog or storm of that city passing in front of them.
+  the city name is sent. Without a city, the sky stays sunny. Tamia keeps its dark room, with the clouds, rain, snow,
+  fog or storm of that city passing in front of it.
 - **Nouvelle session…**, also the **Nouvelle session** button under the quotas: opens Claude Code in a folder you
   pick, with an optional prompt, an optional Linear issue and an optional branch, like **Lancer un
   skill** below but without a skill.

@@ -1659,8 +1659,9 @@ final class MoodBlend {
     private var lastT = 0.0
     private var attention = 0.0, gazeX = 0.0, gazeY = 0.0
 
-    // While the mouse moves (and for 4 s after), the chipmunk turns its head and its eyes to it.
-    func follow(_ m: CGPoint, from c: CGPoint, t: Double, pose p: inout Pose) {
+    // While the mouse moves (and for 4 s after), the chipmunk turns its head and its eyes to it; with always, as long
+    // as it is awake (the cat).
+    func follow(_ m: CGPoint, from c: CGPoint, t: Double, pose p: inout Pose, always: Bool = false) {
         if hypot(m.x - mouse.x, m.y - mouse.y) > 1 {
             mouse = m
             movedAt = t
@@ -1671,7 +1672,7 @@ final class MoodBlend {
         let dx = Double(m.x - c.x), dy = Double(c.y - m.y)
         let d = max(1, hypot(dx, dy))
         let reach = min(1, d / 90)
-        ease(&attention, t - movedAt < 4 && p.night < 0.5 ? 1 : 0, 3)
+        ease(&attention, (always || t - movedAt < 4) && p.night < 0.5 ? 1 : 0, 3)
         ease(&gazeX, dx / d * reach, 8)
         ease(&gazeY, dy / d * reach, 8)
         p.headX += (gazeX - p.headX) * attention
@@ -1902,6 +1903,119 @@ func drawSeaside(_ ctx: GraphicsContext, _ p: Pose, _ t: Double, _ weather: Weat
     }
 
     drawWeather(ctx, kind, wind, dark, t)
+}
+
+// The glass of Shuby's window, and how dark it is there: night in the chosen city, or Shuby asleep.
+let windowGlass = CGRect(x: 14, y: 6, width: 72, height: 60)
+func windowDark(_ p: Pose, _ weather: WeatherNow?) -> Double { max(p.night, weather.map { $0.day ? 0.0 : 1.0 } ?? 0) }
+
+// Shuby's background: a window over the hills with the weather of the chosen city (sunny without one), a wooden sill with
+// a plant, and a butterfly fluttering outside by fair days. The room gets dark at night there, and while Shuby sleeps.
+func drawWindowView(_ ctx: GraphicsContext, _ p: Pose, _ t: Double, _ weather: WeatherNow?) {
+    let kind = weather?.kind ?? "clear"
+    let wind = weather?.wind ?? 10
+    let dark = windowDark(p, weather)
+    ctx.fill(Path(CGRect(x: 0, y: 0, width: 100, height: 100)),
+             with: .linearGradient(Gradient(colors: [rgb(0x463C48), rgb(0x2B2631)]), startPoint: pt(0, 0), endPoint: pt(0, 100)))
+
+    var glass = ctx
+    glass.clip(to: Path(windowGlass))
+    let sky = skies[kind] ?? skies["clear"]!
+    glass.fill(Path(windowGlass), with: .linearGradient(Gradient(colors: [rgb(sky.0), rgb(sky.1)]), startPoint: pt(0, 6), endPoint: pt(0, 66)))
+    let sunny = (1 - dark) * (kind == "clear" || kind == "partly" ? 1 : 0)
+    if sunny > 0.01 {
+        var sun = glass
+        sun.opacity = sunny
+        var halo = sun
+        halo.addFilter(.blur(radius: 4))
+        halo.fill(oval(28, 20, 11, 11), with: .color(rgb(0xFFF6CF).opacity(0.5)))
+        for i in 0..<10 {
+            let a = t * 0.25 + Double(i) / 10 * 2 * .pi
+            streak(sun, segment(pt(28 + 8.5 * cos(a), 20 + 8.5 * sin(a)), pt(28 + 11 * cos(a), 20 + 11 * sin(a))), rgb(0xFFE9A0).opacity(0.8), 1.1)
+        }
+        sun.fill(oval(28, 20, 6, 6), with: .color(rgb(0xFFF1B8)))
+    }
+    glass.fill(oval(30, 70, 34, 14), with: .color(rgb(0x6E9F62)))
+    glass.fill(oval(76, 72, 30, 15), with: .color(rgb(0x5B8C54)))
+    glass.fill(Path(windowGlass), with: .color(rgb(0x070A18).opacity(0.75 * dark)))
+    let stars = dark * (kind == "clear" ? 1 : kind == "partly" ? 0.7 : 0)
+    if stars > 0.01 {
+        for (i, s) in [(20.0, 30.0), (34, 12), (80, 40), (18, 48), (64, 10), (82, 22), (52, 26)].enumerated() {
+            let r = 0.6 + 0.4 * Double(i % 3)
+            glass.fill(oval(s.0, s.1, r, r), with: .color(.white.opacity(stars * (0.35 + 0.65 * (0.5 + 0.5 * sin(t * 1.7 + Double(i) * 2.3))))))
+        }
+        var moon = Path(CGRect(x: 0, y: 0, width: 100, height: 100))
+        moon.addPath(oval(30.5, 16.2, 4.4, 4.4))
+        var crescent = glass
+        crescent.clip(to: moon, style: FillStyle(eoFill: true))
+        crescent.fill(oval(28, 18, 5, 5), with: .color(rgb(0xFBE7B5).opacity(stars)))
+    }
+    drawWeather(glass, kind, wind, dark, t)
+    let fly = butterflySpot(t)
+    let shown = butterflyShown(p, weather)
+    if shown > 0.01 {
+        var wings = glass
+        wings.opacity = shown
+        drawButterfly(wings, fly, t)
+    }
+    glass.fill(Path(windowGlass), with: .linearGradient(Gradient(colors: [.white.opacity(0.12), .clear]), startPoint: pt(14, 6), endPoint: pt(44, 40)))
+
+    let wood = rgb(0xEDE4D6), woodShade = rgb(0xA99C8A)
+    let frame = Path(windowGlass.insetBy(dx: -1.6, dy: -1.6))
+    ctx.stroke(frame, with: .color(wood), lineWidth: 3.2)
+    ctx.stroke(Path(windowGlass.insetBy(dx: -3.3, dy: -3.3)), with: .color(woodShade), lineWidth: 0.6)
+    streak(ctx, segment(pt(50, 6), pt(50, 66)), wood, 2.2)
+    streak(ctx, segment(pt(14, 34), pt(86, 34)), wood, 2.2)
+
+    ctx.fill(Path(roundedRect: CGRect(x: 6, y: 65, width: 88, height: 6), cornerRadius: 1.5), with: .color(rgb(0x9C6B45)))
+    ctx.fill(Path(CGRect(x: 6, y: 65, width: 88, height: 1.6)), with: .color(rgb(0xC08A5E)))
+    ctx.fill(Path(CGRect(x: 8, y: 71, width: 84, height: 1.4)), with: .color(rgb(0x5E3E28)))
+
+    var plant = ctx
+    plant.translateBy(x: 80, y: 58)
+    plant.rotate(by: .degrees(3 * sin(t * 0.8)))
+    for (angle, len): (Double, CGFloat) in [(-50, 9), (-20, 11), (10, 10.5), (40, 8.5), (-75, 7)] {
+        var leaf = plant
+        leaf.rotate(by: .degrees(angle))
+        leaf.fill(oval(0, -len / 2, 2.2, len / 2), with: .color(rgb(0x4F9A55)))
+        streak(leaf, segment(pt(0, -1), pt(0, -len + 1.5)), rgb(0x2F6B38), 0.5)
+    }
+    ctx.fill(polygon([pt(75.5, 58), pt(84.5, 58), pt(83, 65.2), pt(77, 65.2)]), with: .color(rgb(0xC0663F)))
+    ctx.fill(Path(CGRect(x: 75, y: 57.2, width: 10, height: 2)), with: .color(rgb(0xD47A50)))
+
+    ctx.fill(Path(CGRect(x: 0, y: 0, width: 100, height: 100)), with: .color(rgb(0x070A18).opacity(0.55 * dark)))
+}
+
+// The butterfly outside the window: it flutters around the panes, flapping its wings.
+func butterflySpot(_ t: Double) -> CGPoint {
+    pt(50 + 26 * sin(t * 0.29) + 4 * sin(t * 1.3), 26 + 11 * sin(t * 0.47 + 1) + 2 * sin(t * 2.1))
+}
+
+// It shows only by fair days, and fades at night and in rain, snow, fog or storms.
+func butterflyShown(_ p: Pose, _ weather: WeatherNow?) -> Double {
+    let kind = weather?.kind ?? "clear"
+    return (1 - windowDark(p, weather)) * (["clear", "partly", "cloudy"].contains(kind) ? 1 : 0)
+}
+
+func drawButterfly(_ ctx: GraphicsContext, _ c: CGPoint, _ t: Double) {
+    let flap = CGFloat(0.25 + 0.75 * abs(sin(t * 12)))
+    var fly = ctx
+    fly.translateBy(x: c.x, y: c.y)
+    fly.rotate(by: .degrees(12 * sin(t * 1.3)))
+    fly.scaleBy(x: 1.4, y: 1.4)
+    for side: CGFloat in [-1, 1] {
+        var wing = fly
+        wing.scaleBy(x: side * flap, y: 1)
+        let upper = oval(2.2, -1.6, 2.4, 2), lower = oval(1.7, 1.4, 1.6, 1.5)
+        wing.fill(upper, with: .color(rgb(0xF6A13A)))
+        wing.fill(lower, with: .color(rgb(0xF7C948)))
+        wing.stroke(upper, with: .color(rgb(0x5A3A1E)), lineWidth: 0.4)
+        wing.stroke(lower, with: .color(rgb(0x5A3A1E)), lineWidth: 0.4)
+        wing.fill(oval(2.8, -2, 0.6, 0.6), with: .color(.white.opacity(0.8)))
+    }
+    fly.fill(oval(0, 0, 0.55, 2.2), with: .color(rgb(0x3A2615)))
+    streak(fly, quad(pt(0, -2), pt(-0.6, -3.6), pt(-1.4, -4)), rgb(0x3A2615), 0.35)
+    streak(fly, quad(pt(0, -2), pt(0.6, -3.6), pt(1.4, -4)), rgb(0x3A2615), 0.35)
 }
 
 // What the weather puts in the sky: clouds (scaled by cloudiness), rain, snow, fog, lightning. Telula's sea view and
@@ -2152,7 +2266,7 @@ let catFur = rgb(0xBFA07F), catGinger = rgb(0xD39A5C), catDark = rgb(0x5C4C40), 
 let catEye = rgb(0xC2C483), catNose = rgb(0xD9958C), catInk = rgb(0x2A211C), bowRed = rgb(0xE3261F), bowShade = rgb(0x8E1410)
 let yarnTeal = rgb(0x4FA89A)
 
-// Shuby, the cat of the "Shuby" display, in Tamia's room: sitting up while sessions run, curled up in a ball when it sleeps.
+// Shuby, the cat of the "Shuby" display, in front of its window: sitting up while sessions run, curled up in a ball when it sleeps.
 func drawCat(_ body: GraphicsContext, _ p: Pose, _ t: Double) {
     let curl = clamp01(p.zzz)
     if curl < 0.99 {
@@ -2200,13 +2314,9 @@ func drawSittingCat(_ body: GraphicsContext, _ p: Pose, _ t: Double) {
     }
     coat.fill(furOval(50, 77, 11.5, 8.5, tufts: 10, depth: 0.1), with: .color(catWhite))
 
-    // While it plays, its head and its eyes follow the yarn ball.
-    let ball = yarnSpot(p, t)
-    let gx = max(-1, min(1, Double(ball.x - 50) / 12)), gy = max(-1, min(1, Double(ball.y - 62) / 12))
-    func toward(_ v: Double, _ target: Double) -> Double { v + (target - v) * play }
-    let hx = toward(p.headX, gx), hy = toward(p.headY, gy)
-    let lookX = toward(p.lookX, 1.3 * gx), lookY = toward(p.lookY, 1.3 * gy)
-    var head = rotated(body, toward(p.tilt, 7 * gx), around: pt(50, 66))
+    // Its head and its eyes always follow the mouse (see MoodBlend.follow).
+    let hx = p.headX, hy = p.headY, lookX = p.lookX, lookY = p.lookY
+    var head = rotated(body, p.tilt, around: pt(50, 66))
     head.translateBy(x: 1.5 * hx, y: 1.2 * hy)
     for side: CGFloat in [-1, 1] {
         var ear = head
@@ -2282,9 +2392,9 @@ func drawSittingCat(_ body: GraphicsContext, _ p: Pose, _ t: Double) {
             front.fill(eye, with: .color(catEye))
             var iris = front
             iris.clip(to: eye)
-            // When a session waits on you, it looks right at you with big round pupils and bright highlights.
+            // When a session waits on you, its pupils grow big and round, with bright highlights.
             let cute = clamp01(p.wave)
-            let ex = cx + 0.9 * lookX * (1 - cute), ey = cy + 0.8 * lookY * (1 - cute)
+            let ex = cx + 0.9 * lookX, ey = cy + 0.8 * lookY
             iris.fill(oval(ex, ey, 1.3 + 1.4 * play + 1.9 * cute, 3.4 * o), with: .color(catInk))
             if o > 0.6 {
                 iris.fill(oval(ex + 1.4, ey - 1.5, 0.9 + 0.4 * cute, 0.9 + 0.4 * cute), with: .color(.white))
@@ -2500,8 +2610,13 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
         var seaside = ctx
         seaside.clip(to: disk)
         drawSeaside(seaside, p, t, weather)
+    } else if cat {
+        var room = ctx
+        room.clip(to: disk)
+        drawWindowView(room, p, t, weather)
     }
-    ctx.fill(disk, with: .color(rgb(0x070A18).opacity(dog ? 0 : 0.55 * p.night)))
+    let tamiaRoom = !dog && !cat
+    ctx.fill(disk, with: .color(rgb(0x070A18).opacity(tamiaRoom ? 0.55 * p.night : 0)))
     if p.alert > 0.02 {
         let pulse = 0.5 + 0.5 * sin(t * 5)
         var ring = ctx
@@ -2511,7 +2626,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
     var scene = ctx
     scene.clip(to: disk)
 
-    if p.night > 0.01 && !dog {
+    if p.night > 0.01 && tamiaRoom {
         for (i, s) in [(18.0, 30.0), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (76, 14)].enumerated() {
             let a = p.night * (0.35 + 0.65 * (0.5 + 0.5 * sin(t * 1.7 + Double(i) * 2.3)))
             let r = 0.6 + 0.4 * Double(i % 3)
@@ -2524,7 +2639,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
     }
 
     let win = CGRect(x: 22, y: 10, width: 56, height: 34)
-    let winAlpha = (0.22 + 0.2 * p.code) * (1 - 0.6 * p.night) * (dog ? 0 : 1)
+    let winAlpha = (0.22 + 0.2 * p.code) * (1 - 0.6 * p.night) * (tamiaRoom ? 1 : 0)
     scene.stroke(Path(roundedRect: win, cornerRadius: 4), with: .color(screenCyan.opacity(winAlpha)), lineWidth: 1.5)
     for i in 0..<3 { scene.fill(oval(66 + CGFloat(i) * 4, 15, 1.1, 1.1), with: .color(screenCyan.opacity(winAlpha * 1.6))) }
     var lines = scene
@@ -2538,10 +2653,10 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
         let w = 8 + Double((n * 13) % 5) * 3.5
         let fade = clamp01((y - 19) / 4)
         streak(lines, Path { $0.move(to: CGPoint(x: 27 + indent, y: y)); $0.addLine(to: CGPoint(x: 27 + indent + w, y: y)) },
-               screenCyan.opacity((0.14 + 0.22 * p.code) * fade * (1 - 0.6 * p.night) * (dog ? 0 : 1)), 1.6)
+               screenCyan.opacity((0.14 + 0.22 * p.code) * fade * (1 - 0.6 * p.night) * (tamiaRoom ? 1 : 0)), 1.6)
     }
 
-    if let weather, !dog {
+    if let weather, tamiaRoom {
         drawWeather(scene, weather.kind, weather.wind, p.night, t, cloudiness: weather.kind == "clear" ? 0 : 0.55)
     }
 
@@ -2712,7 +2827,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
         drawBall(ball, ballSpot(p, t), spin: t * 9 * p.code)
     }
 
-    if p.code > 0.02 && !dog {
+    if p.code > 0.02 && tamiaRoom {
         let glyphs = ["{ }", "</>", "01", "λ", "( )", ";", "=>"]
         for i in 0..<glyphs.count {
             let q = frac(t * 0.38 + Double(i) / Double(glyphs.count))
@@ -2920,7 +3035,7 @@ struct MascotView: View {
                         let t = tl.date.timeIntervalSinceReferenceDate
                         var pose = blend.pose(mood, t)
                         if let f = (NSApp.delegate as? AppDelegate)?.panel?.frame {
-                            blend.follow(NSEvent.mouseLocation, from: CGPoint(x: f.midX, y: f.maxY - 4 - side / 2), t: t, pose: &pose)
+                            blend.follow(NSEvent.mouseLocation, from: CGPoint(x: f.midX, y: f.maxY - 4 - side / 2), t: t, pose: &pose, always: store.display == "shuby")
                         }
                         drawMascot(ctx, size: size, pose: pose, t: t, dog: store.display == "telula", cat: store.display == "shuby",
                                    weather: UserDefaults.standard.string(forKey: "weatherCity") == nil ? nil : store.weather)
