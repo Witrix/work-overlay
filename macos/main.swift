@@ -579,6 +579,18 @@ func quotaLabel(_ q: QuotaRow) -> String {
     }
 }
 
+// One letter per quota for the mascot's rings: Session, Week, then the model's initial.
+func quotaLetter(_ q: QuotaRow) -> String {
+    switch q.id {
+    case "five_hour": return "S"
+    case "seven_day": return "W"
+    case "seven_day_oauth_apps": return "A"
+    default:
+        let name = q.id.hasPrefix("seven_day_") ? String(q.id.dropFirst("seven_day_".count)) : q.label
+        return name.first.map { String($0).uppercased() } ?? "?"
+    }
+}
+
 struct Artifact {
     let url: String
     let title: String
@@ -1367,118 +1379,308 @@ func rotated(_ ctx: GraphicsContext, _ deg: Double, around p: CGPoint) -> Graphi
     return c
 }
 
+func frac(_ x: Double) -> Double { x - floor(x) }
+func clamp01(_ x: Double) -> Double { min(1, max(0, x)) }
+
+func blink(_ t: Double, every: Double = 3.7) -> Double {
+    let p = t.truncatingRemainder(dividingBy: every)
+    return p < 0.16 ? abs(p - 0.08) / 0.08 : 1
+}
+
+// Everything that moves, as numbers, so that two moods can blend into each other.
+struct Pose {
+    var bob = 0.0, squash = 0.0, tailBase = 0.0, tailTip = 0.0, tilt = 0.0
+    var eyeOpen = 1.0, lookX = 0.0, lookY = 0.0, happy = 0.0, mouth = 0.0, ear = 0.0
+    var tablet = 1.0, glow = 0.25, tap = 0.0, code = 0.0, night = 0.0, alert = 0.0, zzz = 0.0
+
+    static let keys: [WritableKeyPath<Pose, Double>] = [\.bob, \.squash, \.tailBase, \.tailTip, \.tilt, \.eyeOpen, \.lookX, \.lookY,
+                                                        \.happy, \.mouth, \.ear, \.tablet, \.glow, \.tap, \.code, \.night, \.alert, \.zzz]
+    static func mix(_ a: Pose, _ b: Pose, _ k: Double) -> Pose {
+        var r = a
+        for key in keys { r[keyPath: key] = a[keyPath: key] + (b[keyPath: key] - a[keyPath: key]) * k }
+        return r
+    }
+}
+
+let chartCycle = 2.4
+
+func mascotPose(_ m: Mood, _ t: Double) -> Pose {
+    var p = Pose()
+    switch m {
+    case .working:
+        let beat = abs(sin(t * 5))
+        let c = frac(t / chartCycle)
+        p.bob = -beat * 1.6
+        p.squash = (1 - beat) * 0.03
+        p.tailBase = 4 * sin(t * 1.3)
+        p.tailTip = 8 * sin(t * 1.3 - 0.8)
+        p.tilt = 6 + 2 * sin(t * 5)
+        p.eyeOpen = blink(t, every: 4.3)
+        p.lookX = 0.8
+        p.lookY = 1
+        p.happy = clamp01((c - 0.7) / 0.04) * clamp01((1 - c) / 0.04)
+        p.tap = 1.4
+        p.glow = 0.65 + 0.35 * sin(t * 4)
+        p.code = 1
+    case .alert:
+        let hop = frac(t / 1.3)
+        let air = hop < 0.35 ? sin(hop / 0.35 * .pi) : 0
+        p.bob = -air * 6
+        p.squash = hop >= 0.35 && hop < 0.47 ? 0.07 * sin((hop - 0.35) / 0.12 * .pi) : -air * 0.04
+        p.tailBase = 9 * sin(t * 5.5)
+        p.tailTip = 17 * sin(t * 5.5 - 1)
+        p.tilt = -8
+        p.eyeOpen = blink(t)
+        p.lookX = 0.4
+        p.lookY = -0.9
+        p.ear = 8 * sin(t * 14)
+        p.mouth = 0.6
+        p.glow = 0.35
+        p.alert = 1
+    case .idle:
+        let breathe = sin(t * 2.4)
+        p.bob = breathe * 0.7
+        p.squash = breathe * 0.012
+        p.tailBase = 5 * sin(t * 1.1)
+        p.tailTip = 10 * sin(t * 1.1 - 0.8)
+        p.lookX = 1.1 * sin(t * 0.45)
+        p.tilt = 3 * sin(t * 0.45 + 0.3)
+        p.eyeOpen = blink(t)
+        let twitch = frac(t / 5.3)
+        if twitch < 0.12 { p.ear = 14 * sin(twitch / 0.12 * .pi * 2) }
+        let yawn = frac(t / 13)
+        if yawn < 0.16 {
+            let k = sin(yawn / 0.16 * .pi)
+            p.mouth = k
+            p.eyeOpen = min(p.eyeOpen, 1 - 0.85 * k)
+            p.tilt -= 7 * k
+        }
+    case .sleeping:
+        let breathe = sin(t * 1.3)
+        p.bob = 1 + breathe * 0.8
+        p.squash = -breathe * 0.025
+        p.tailBase = -4 + 2 * sin(t * 0.9)
+        p.tailTip = -8 + 4 * sin(t * 0.9 - 0.6)
+        p.tilt = 13 + 1.5 * breathe
+        p.eyeOpen = 0
+        p.tablet = 0
+        p.glow = 0
+        p.night = 1
+        p.zzz = 1
+    }
+    return p
+}
+
+// Keeps the pose of the previous mood for a short cross-fade when the mood changes.
+final class MoodBlend {
+    private var mood: Mood?
+    private var start = Pose()
+    private var last = Pose()
+    private var since = -100.0
+    func pose(_ m: Mood, _ t: Double) -> Pose {
+        if mood != m {
+            if mood != nil { start = last; since = t }
+            mood = m
+        }
+        let k = clamp01((t - since) / 0.8)
+        last = k >= 1 ? mascotPose(m, t) : Pose.mix(start, mascotPose(m, t), k * k * (3 - 2 * k))
+        return last
+    }
+}
+
 // The chipmunk of the logo, drawn in a 100 × 100 box and moved by the clock.
-func drawMascot(_ base: GraphicsContext, size: CGSize, mood: Mood, t: Double) {
+func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) {
     var ctx = base
     ctx.scaleBy(x: size.width / 100, y: size.height / 100)
     let disk = Path(ellipseIn: CGRect(x: 0, y: 0, width: 100, height: 100))
     ctx.fill(disk, with: .radialGradient(Gradient(colors: [rgb(0x252C3B), rgb(0x12151B)]),
                                          center: CGPoint(x: 50, y: 38), startRadius: 0, endRadius: 62))
+    ctx.fill(disk, with: .color(rgb(0x070A18).opacity(0.55 * p.night)))
     var scene = ctx
     scene.clip(to: disk)
 
-    let working = mood == .working, sleeping = mood == .sleeping
-    scene.stroke(Path(roundedRect: CGRect(x: 26, y: 12, width: 56, height: 38), cornerRadius: 4),
-                 with: .color(screenCyan.opacity(working ? 0.4 : 0.22)), lineWidth: 1.5)
-    for i in 0..<3 { scene.fill(oval(70 + CGFloat(i) * 4, 17, 1.1, 1.1), with: .color(screenCyan.opacity(0.4))) }
-    for (i, w) in [14.0, 9, 11].enumerated() {
-        let y = 24 + CGFloat(i) * 5
-        streak(scene, Path { $0.move(to: CGPoint(x: 31, y: y)); $0.addLine(to: CGPoint(x: 31 + w, y: y)) },
-               screenCyan.opacity(working ? 0.25 + 0.2 * sin(t * 3 + Double(i)) : 0.14), 1.6)
+    if p.night > 0.01 {
+        for (i, s) in [(18.0, 30.0), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (40, 22)].enumerated() {
+            let a = p.night * (0.35 + 0.65 * (0.5 + 0.5 * sin(t * 1.7 + Double(i) * 2.3)))
+            let r = 0.6 + 0.4 * Double(i % 3)
+            scene.fill(oval(s.0, s.1, r, r), with: .color(.white.opacity(a)))
+        }
+        var moon = scene
+        moon.opacity = p.night
+        moon.fill(oval(44, 8, 5, 5), with: .color(rgb(0xFBE7B5)))
+        moon.fill(oval(46.5, 6.2, 4.4, 4.4), with: .color(rgb(0x0E1220)))
     }
 
-    let breathe = sin(t * (sleeping ? 1.4 : 2.4))
-    let bob = working ? -abs(sin(t * 5)) * 1.4 : breathe * 0.7
-    let tailSway: Double = working ? 9 * sin(t * 7) : mood == .alert ? 7 * sin(t * 11) : sleeping ? 2 * sin(t) : 5 * sin(t * 1.8)
-    let tilt: Double = working ? 5 + 1.5 * sin(t * 3) : mood == .alert ? -7 : sleeping ? 12 : 2 * sin(t * 0.7)
-    let phase = t.truncatingRemainder(dividingBy: 3.7)
-    let open: CGFloat = sleeping ? 0 : phase < 0.16 ? CGFloat(abs(phase - 0.08) / 0.08) : 1
+    let win = CGRect(x: 26, y: 12, width: 56, height: 38)
+    let winAlpha = (0.22 + 0.2 * p.code) * (1 - 0.6 * p.night)
+    scene.stroke(Path(roundedRect: win, cornerRadius: 4), with: .color(screenCyan.opacity(winAlpha)), lineWidth: 1.5)
+    for i in 0..<3 { scene.fill(oval(70 + CGFloat(i) * 4, 17, 1.1, 1.1), with: .color(screenCyan.opacity(winAlpha * 1.6))) }
+    var lines = scene
+    lines.clip(to: Path(CGRect(x: win.minX, y: 21, width: win.width, height: win.maxY - 23)))
+    let scroll = frac(t * 0.8) * p.code
+    let row = Int(floor(t * 0.8))
+    for i in 0..<6 {
+        let y = 24 + (Double(i) - scroll) * 5
+        let n = p.code > 0.5 ? row + i : i
+        let indent = Double((n * 7) % 3) * 4
+        let w = 8 + Double((n * 13) % 5) * 3.5
+        let fade = clamp01((y - 21) / 4)
+        streak(lines, Path { $0.move(to: CGPoint(x: 31 + indent, y: y)); $0.addLine(to: CGPoint(x: 31 + indent + w, y: y)) },
+               screenCyan.opacity((0.14 + 0.22 * p.code) * fade * (1 - 0.6 * p.night)), 1.6)
+    }
 
     var body = scene
-    body.translateBy(x: 0, y: bob)
+    body.translateBy(x: 50, y: 100 + p.bob)
+    body.scaleBy(x: 1 + p.squash, y: 1 - p.squash)
+    body.translateBy(x: -50, y: -100)
 
-    let tail = rotated(body, tailSway, around: CGPoint(x: 42, y: 78))
+    let tailRoot = CGPoint(x: 42, y: 78)
+    func bend(_ x: Double, _ y: Double) -> CGPoint {
+        let a = (p.tailBase + (p.tailTip - p.tailBase) * clamp01((78 - y) / 58)) * .pi / 180
+        let dx = x - tailRoot.x, dy = y - tailRoot.y
+        return CGPoint(x: tailRoot.x + dx * cos(a) - dy * sin(a), y: tailRoot.y + dx * sin(a) + dy * cos(a))
+    }
     var tp = Path()
-    tp.move(to: CGPoint(x: 42, y: 82))
-    tp.addCurve(to: CGPoint(x: 14, y: 58), control1: CGPoint(x: 26, y: 86), control2: CGPoint(x: 12, y: 72))
-    tp.addCurve(to: CGPoint(x: 22, y: 20), control1: CGPoint(x: 14, y: 42), control2: CGPoint(x: 8, y: 26))
-    tp.addCurve(to: CGPoint(x: 40, y: 26), control1: CGPoint(x: 30, y: 14), control2: CGPoint(x: 40, y: 18))
-    tp.addCurve(to: CGPoint(x: 30, y: 44), control1: CGPoint(x: 34, y: 30), control2: CGPoint(x: 28, y: 36))
-    tp.addCurve(to: CGPoint(x: 48, y: 70), control1: CGPoint(x: 32, y: 56), control2: CGPoint(x: 40, y: 64))
+    tp.move(to: bend(42, 82))
+    tp.addCurve(to: bend(14, 58), control1: bend(26, 86), control2: bend(12, 72))
+    tp.addCurve(to: bend(22, 20), control1: bend(14, 42), control2: bend(8, 26))
+    tp.addCurve(to: bend(40, 26), control1: bend(30, 14), control2: bend(40, 18))
+    tp.addCurve(to: bend(30, 44), control1: bend(34, 30), control2: bend(28, 36))
+    tp.addCurve(to: bend(48, 70), control1: bend(32, 56), control2: bend(40, 64))
     tp.closeSubpath()
-    inked(tail, tp, furOrange, 2.2)
-    streak(tail, Path {
-        $0.move(to: CGPoint(x: 40, y: 75))
-        $0.addCurve(to: CGPoint(x: 21, y: 50), control1: CGPoint(x: 28, y: 74), control2: CGPoint(x: 20, y: 64))
-        $0.addCurve(to: CGPoint(x: 27, y: 24), control1: CGPoint(x: 21, y: 38), control2: CGPoint(x: 19, y: 28))
+    inked(body, tp, furOrange, 2.2)
+    streak(body, Path {
+        $0.move(to: bend(40, 75))
+        $0.addCurve(to: bend(21, 50), control1: bend(28, 74), control2: bend(20, 64))
+        $0.addCurve(to: bend(27, 24), control1: bend(21, 38), control2: bend(19, 28))
     }, furDark, 4.5)
-    streak(tail, Path {
-        $0.move(to: CGPoint(x: 34, y: 80))
-        $0.addCurve(to: CGPoint(x: 16, y: 54), control1: CGPoint(x: 22, y: 78), control2: CGPoint(x: 15, y: 66))
+    streak(body, Path {
+        $0.move(to: bend(34, 80))
+        $0.addCurve(to: bend(16, 54), control1: bend(22, 78), control2: bend(15, 66))
     }, furCream, 2)
 
-    inked(body, oval(55, 84, 23, 22 + CGFloat(breathe) * 0.5), furOrange)
+    inked(body, oval(55, 84, 23, 22), furOrange)
     streak(body, Path { $0.move(to: CGPoint(x: 37, y: 72)); $0.addQuadCurve(to: CGPoint(x: 39, y: 98), control: CGPoint(x: 33, y: 85)) }, furDark, 3.5)
     streak(body, Path { $0.move(to: CGPoint(x: 41, y: 70)); $0.addQuadCurve(to: CGPoint(x: 43, y: 98), control: CGPoint(x: 38, y: 84)) }, furCream, 2.5)
     body.fill(oval(63, 86, 12, 16), with: .color(furCream))
 
-    let head = rotated(body, tilt, around: CGPoint(x: 54, y: 64))
-    let earWiggle = mood == .alert ? 6 * sin(t * 14) : 0
-    var backEar = rotated(head, -22, around: CGPoint(x: 45, y: 31))
-    inked(backEar, oval(45, 31, 5, 7.5), furDark, 1.8)
-    backEar = rotated(head, 14 + earWiggle, around: CGPoint(x: 61, y: 29))
-    inked(backEar, oval(61, 29, 5.5, 8), furOrange, 1.8)
-    backEar.fill(oval(61, 30, 2.8, 5), with: .color(earPink))
+    let head = rotated(body, p.tilt, around: CGPoint(x: 54, y: 64))
+    var ear = rotated(head, -22, around: CGPoint(x: 45, y: 31))
+    inked(ear, oval(45, 31, 5, 7.5), furDark, 1.8)
+    ear = rotated(head, 14 + p.ear, around: CGPoint(x: 61, y: 35))
+    inked(ear, oval(61, 29, 5.5, 8), furOrange, 1.8)
+    ear.fill(oval(61, 30, 2.8, 5), with: .color(earPink))
 
     inked(head, oval(56, 47, 20, 18), furOrange)
     streak(head, Path { $0.move(to: CGPoint(x: 40, y: 42)); $0.addQuadCurve(to: CGPoint(x: 68, y: 38), control: CGPoint(x: 52, y: 31)) }, furDark, 3.5)
     streak(head, Path { $0.move(to: CGPoint(x: 42, y: 48)); $0.addQuadCurve(to: CGPoint(x: 61, y: 46), control: CGPoint(x: 51, y: 41)) }, furCream, 3)
-    inked(head, oval(62, 55, 12, 8.5 + (working ? 0.4 * CGFloat(sin(t * 9)) : 0)), furCream, 1.4)
+    inked(head, oval(62, 55, 12, 8.5 + 0.4 * p.code * sin(t * 9)), furCream, 1.4)
     inked(head, oval(72, 49, 7.5, 6), furCream, 1.4)
     head.fill(oval(78.5, 46.5, 2.6, 2), with: .color(inkBlue))
-    streak(head, Path { $0.move(to: CGPoint(x: 69, y: 54)); $0.addQuadCurve(to: CGPoint(x: 75, y: 53), control: CGPoint(x: 72, y: 57)) }, inkBlue, 1.2)
-    let look: CGFloat = working ? 0.7 : 0
-    if open > 0.2 {
-        head.fill(oval(63.5 + look, 43 + look, 3.3, 3.9 * open), with: .color(inkBlue))
-        if open > 0.6 { head.fill(oval(64.6 + look, 41.6 + look, 1.1, 1.1), with: .color(.white)) }
+    if p.mouth > 0.1 {
+        head.fill(oval(72, 55.5, 1.6 + 0.6 * p.mouth, 0.8 + 2 * p.mouth), with: .color(rgb(0x4A1E1E)))
+    } else {
+        streak(head, Path { $0.move(to: CGPoint(x: 69, y: 54)); $0.addQuadCurve(to: CGPoint(x: 75, y: 53), control: CGPoint(x: 72, y: 57)) }, inkBlue, 1.2)
+    }
+    if p.happy > 0.5 {
+        streak(head, Path { $0.move(to: CGPoint(x: 60.5, y: 44.5)); $0.addQuadCurve(to: CGPoint(x: 66.5, y: 44.5), control: CGPoint(x: 63.5, y: 39)) }, inkBlue, 1.6)
+        head.fill(oval(67, 51, 3, 1.6), with: .color(earPink.opacity(0.8)))
+    } else if p.eyeOpen > 0.2 {
+        let ex = 63.5 + 0.8 * p.lookX, ey = 43 + 0.8 * p.lookY
+        head.fill(oval(ex, ey, 3.3, 3.9 * p.eyeOpen), with: .color(inkBlue))
+        if p.eyeOpen > 0.6 {
+            head.fill(oval(ex + 1.1, ey - 1.4, 1.1, 1.1), with: .color(.white))
+            head.fill(oval(ex - 1, ey + 1.5, 0.5, 0.5), with: .color(.white.opacity(0.7)))
+        }
     } else {
         streak(head, Path { $0.move(to: CGPoint(x: 60, y: 43.5)); $0.addQuadCurve(to: CGPoint(x: 67, y: 43.5), control: CGPoint(x: 63.5, y: 46.5)) }, inkBlue, 1.4)
     }
 
-    if sleeping {
-        inked(body, oval(58, 72, 3.5, 3), furOrange, 1.4)
-        inked(body, oval(66, 73, 3.5, 3), furOrange, 1.4)
-        for i in 0..<3 {
-            let p = (t * 0.35 + Double(i) / 3).truncatingRemainder(dividingBy: 1)
-            scene.draw(Text("z").font(.system(size: 6 + 5 * p, weight: .heavy, design: .rounded)).foregroundColor(.white.opacity(0.85 * sin(p * .pi))),
-                       at: CGPoint(x: 80 + 8 * p, y: 34 - 22 * p))
+    let hold = CGAffineTransform(translationX: 69, y: 77 + (1 - p.tablet) * 30).rotated(by: -14 * .pi / 180)
+    let tap = p.tap * sin(t * 14)
+    if p.tablet > 0.02 {
+        var tablet = body
+        tablet.opacity = p.tablet
+        tablet.concatenate(hold)
+        let frame = Path(roundedRect: CGRect(x: -13, y: -9, width: 26, height: 18), cornerRadius: 3)
+        var halo = tablet
+        halo.addFilter(.blur(radius: 4))
+        halo.fill(Path(roundedRect: CGRect(x: -15, y: -11, width: 30, height: 22), cornerRadius: 4), with: .color(screenCyan.opacity(0.55 * p.glow)))
+        tablet.fill(frame, with: .linearGradient(Gradient(colors: [rgb(0x2B5A86), rgb(0x16304A)]), startPoint: CGPoint(x: 0, y: -9), endPoint: CGPoint(x: 0, y: 9)))
+        tablet.stroke(frame, with: .color(screenCyan.opacity(0.5 + 0.5 * p.glow)), lineWidth: 1.4)
+        streak(tablet, Path { $0.move(to: CGPoint(x: -9, y: -5)); $0.addLine(to: CGPoint(x: -4, y: -5)) }, screenCyan.opacity(0.6), 1.2)
+        var chart = Path()
+        chart.addLines([CGPoint(x: -9, y: 5), CGPoint(x: -4, y: 0), CGPoint(x: -1, y: 3), CGPoint(x: 4, y: -3), CGPoint(x: 9, y: -6)])
+        let c = frac(t / chartCycle)
+        let drawn = p.code > 0.5 ? min(1, c / 0.7) : 1
+        var neon = tablet
+        neon.addFilter(.blur(radius: 1.5))
+        streak(neon, chart.trimmedPath(from: 0, to: drawn), screenCyan.opacity(p.glow), 3)
+        streak(tablet, chart.trimmedPath(from: 0, to: drawn), screenCyan, 1.5)
+        if p.code > 0.5, c > 0.7 {
+            let k = (c - 0.7) / 0.3
+            for i in 0..<8 {
+                let a = Double(i) / 8 * 2 * .pi
+                let r0 = 1.5 + 5 * k, r1 = r0 + 2.5 * (1 - k)
+                streak(tablet, Path {
+                    $0.move(to: CGPoint(x: 9 + r0 * cos(a), y: -6 + r0 * sin(a)))
+                    $0.addLine(to: CGPoint(x: 9 + r1 * cos(a), y: -6 + r1 * sin(a)))
+                }, rgb(0xFFE27A).opacity(1 - k), 1.1)
+            }
         }
-        return
+    }
+    if p.tablet < 0.98 {
+        var acorn = body
+        acorn.opacity = 1 - p.tablet
+        inked(acorn, oval(61, 77, 4.6, 5.4), rgb(0xB0672E), 1.4)
+        inked(acorn, Path(roundedRect: CGRect(x: 55.6, y: 70, width: 10.8, height: 4.6), cornerRadius: 2.3), rgb(0x6E3C1C), 1.4)
+        streak(acorn, Path { $0.move(to: CGPoint(x: 61, y: 70)); $0.addLine(to: CGPoint(x: 62, y: 67.5)) }, inkBlue, 1.4)
+        acorn.fill(oval(59.4, 77.5, 1, 1.8), with: .color(.white.opacity(0.35)))
+    }
+    let rest = [CGPoint(x: 55.5, y: 76), CGPoint(x: 66.5, y: 76)]
+    let held = [CGPoint(x: -12, y: 1 + tap).applying(hold), CGPoint(x: 12, y: -2 - tap).applying(hold)]
+    let k = CGFloat(clamp01(p.tablet))
+    for (r, h) in zip(rest, held) {
+        let x = r.x + (h.x - r.x) * k, y = r.y + (h.y - r.y) * k
+        inked(body, oval(x, y, 3.2 + 0.3 * (1 - k), 4 - 1 * (1 - k)), furOrange, 1.4)
     }
 
-    var tablet = body
-    tablet.translateBy(x: 69, y: 77)
-    tablet.rotate(by: .degrees(-14))
-    let glow = working ? 0.6 + 0.4 * sin(t * 4) : 0.25
-    let frame = Path(roundedRect: CGRect(x: -13, y: -9, width: 26, height: 18), cornerRadius: 3)
-    var halo = tablet
-    halo.addFilter(.blur(radius: 3))
-    halo.fill(frame, with: .color(screenCyan.opacity(0.5 * glow)))
-    tablet.fill(frame, with: .linearGradient(Gradient(colors: [rgb(0x2B5A86), rgb(0x16304A)]), startPoint: CGPoint(x: 0, y: -9), endPoint: CGPoint(x: 0, y: 9)))
-    tablet.stroke(frame, with: .color(screenCyan.opacity(0.5 + 0.5 * glow)), lineWidth: 1.4)
-    streak(tablet, Path { $0.move(to: CGPoint(x: -9, y: -5)); $0.addLine(to: CGPoint(x: -4, y: -5)) }, screenCyan.opacity(0.6), 1.2)
-    var chart = Path()
-    chart.addLines([CGPoint(x: -9, y: 5), CGPoint(x: -4, y: 0), CGPoint(x: -1, y: 3), CGPoint(x: 4, y: -3), CGPoint(x: 9, y: -6)])
-    let drawn = working ? min(1, (t * 0.7).truncatingRemainder(dividingBy: 1.4)) : 1
-    streak(tablet, chart.trimmedPath(from: 0, to: drawn), screenCyan, 1.5)
-    let tap = working ? 1.3 * sin(t * 14) : 0
-    inked(tablet, oval(-12, 1 + tap, 3.2, 4), furOrange, 1.4)
-    inked(tablet, oval(12, -2 - tap, 3.2, 4), furOrange, 1.4)
+    if p.code > 0.02 {
+        let glyphs = ["{ }", "</>", "01", "λ", "( )", ";", "=>"]
+        for i in 0..<glyphs.count {
+            let q = frac(t * 0.38 + Double(i) / Double(glyphs.count))
+            let x = 84 + 5 * q + 3 * sin(Double(i) * 2.1 + q * 5)
+            let y = 66 - q * 46
+            let a = p.code * sin(q * .pi) * 0.9
+            let text = Text(glyphs[i]).font(.system(size: 4.5 + 2.5 * q, weight: .bold, design: .monospaced))
+            var glow = scene
+            glow.addFilter(.blur(radius: 1.5))
+            glow.draw(text.foregroundColor(screenCyan.opacity(a)), at: CGPoint(x: x, y: y))
+            scene.draw(text.foregroundColor(Color.white.opacity(a * 0.9)), at: CGPoint(x: x, y: y))
+        }
+    }
 
-    if mood == .alert {
-        let y = 21 - abs(sin(t * 6)) * 2
-        scene.fill(oval(77, y, 7, 7), with: .color(.orange))
-        scene.draw(Text("!").font(.system(size: 10, weight: .black, design: .rounded)).foregroundColor(.white), at: CGPoint(x: 77, y: y))
+    if p.zzz > 0.02 {
+        for i in 0..<3 {
+            let q = frac(t * 0.3 + Double(i) / 3)
+            let x = 76 + 10 * q + 2 * sin(q * 6)
+            scene.draw(Text("z").font(.system(size: 5 + 6 * q, weight: .heavy, design: .rounded))
+                .foregroundColor(.white.opacity(0.85 * p.zzz * sin(q * .pi))), at: CGPoint(x: x, y: 40 - 26 * q))
+        }
+    }
+
+    if p.alert > 0.02 {
+        let pop = 0.85 + 0.15 * abs(sin(t * 6))
+        var bubble = scene
+        bubble.opacity = p.alert
+        bubble.translateBy(x: 77, y: 21)
+        bubble.rotate(by: .degrees(12 * sin(t * 9)))
+        bubble.scaleBy(x: pop, y: pop)
+        var halo = bubble
+        halo.addFilter(.blur(radius: 3))
+        halo.fill(oval(0, 0, 8, 8), with: .color(.orange.opacity(0.7)))
+        bubble.fill(oval(0, 0, 7, 7), with: .color(.orange))
+        bubble.draw(Text("!").font(.system(size: 10, weight: .black, design: .rounded)).foregroundColor(.white), at: .zero)
     }
 }
 
@@ -1527,10 +1729,10 @@ struct MascotHandle: NSViewRepresentable {
 
 struct MascotView: View {
     @ObservedObject var store: Store
+    @State private var blend = MoodBlend()
     var body: some View {
         let quotas = Array((store.quotas.isEmpty ? placeholderQuotas : store.quotas).prefix(4))
         let mood = mascotMood(store.sessions, now: store.now)
-        let busy = store.sessions.filter { $0.status == "busy" }.count
         let side = mascotDisk + 2 * (7 + CGFloat(max(quotas.count, 1) - 1) * ringStep + ringWidth / 2 + 4)
         let working = store.sessions.filter { $0.status == "busy" }
         VStack(spacing: 6) {
@@ -1549,23 +1751,23 @@ struct MascotView: View {
                             .frame(width: 2 * r, height: 2 * r)
                             .animation(.easeInOut(duration: 0.6), value: q.pct)
                     }
-                    Text(q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %")
-                        .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(q.pct < 0 ? Color.secondary : quotaColor(q.pct))
-                        .fixedSize()
+                    HStack(spacing: 0) {
+                        Text(q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %").foregroundStyle(q.pct < 0 ? Color.secondary : quotaColor(q.pct))
+                            .frame(width: 25, alignment: .trailing)
+                        Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
+                            .frame(width: 11, alignment: .trailing)
+                    }
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
+                    .fixedSize()
                         .offset(y: r)
                 }
                 TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
-                    Canvas { ctx, size in drawMascot(ctx, size: size, mood: mood, t: tl.date.timeIntervalSinceReferenceDate) }
+                    Canvas { ctx, size in
+                        let t = tl.date.timeIntervalSinceReferenceDate
+                        drawMascot(ctx, size: size, pose: blend.pose(mood, t), t: t)
+                    }
                 }
                 .frame(width: mascotDisk, height: mascotDisk)
-                if busy > 0 {
-                    Text("\(busy)").font(.system(size: 11, weight: .bold, design: .rounded)).foregroundStyle(Color.white)
-                        .frame(minWidth: 20, minHeight: 20)
-                        .background(Circle().fill(Color.green))
-                        .overlay(Circle().stroke(Color.black.opacity(0.5), lineWidth: 1.5))
-                        .offset(x: side / 2 - 16, y: -side / 2 + 16)
-                }
                 if store.caffeinated {
                     Image(systemName: "cup.and.saucer.fill").font(.system(size: 10)).foregroundStyle(Color.orange)
                         .frame(width: 20, height: 20)
@@ -2462,6 +2664,8 @@ if CommandLine.arguments.contains("--dump") {
     }
     precondition(mood([("idle", 10), ("busy", 9000)]) == .working && mood([("idle", 10), ("?", 10)]) == .alert)
     precondition(mood([("idle", 60)]) == .idle && mood([("idle", 4000)]) == .sleeping && mood([]) == .sleeping)
+    let letter = { (id: String) in quotaLetter(QuotaRow(id: id, label: "", pct: 0, resetsAt: nil)) }
+    precondition(["five_hour", "seven_day", "seven_day_fable", "seven_day_oauth_apps"].map(letter) == ["S", "W", "F", "A"])
     precondition(quotaLevel(79.9) == 0 && quotaLevel(80) == 80 && quotaLevel(96) == 95)
     if CommandLine.arguments.contains("--notify") { notify("Quota Claude : test \"x\"", "80 % utilisés"); sleep(1) }
     print("targets:", availableLaunchTargets().joined(separator: ", "))
