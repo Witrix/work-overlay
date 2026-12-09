@@ -104,7 +104,8 @@ The same menu opens from the `⋯` button in the panel header. It also has:
   an orange "!" when one waits for something else, rests when they are idle and falls asleep after
   10 minutes without activity. It faces you; when the mouse moves, it turns its head and its
   eyes to follow it. Two rings circle around it, the 5-hour session (inside) and the week,
-  open at the bottom with their percentage in the gap, preceded by S or W. Below it, the sessions
+  open at the bottom with their percentage in the gap, preceded by S or W. The coffee cup in the top
+  right corner keeps the display awake, like the panel's button (orange while it does). Below it, the sessions
   are listed as in the panel: the first 3 when it is collapsed, all of them with their details when
   it is expanded. The chevron under the list toggles between the two, like the panel's. Hover the chipmunk for the details, click it
   for the menu, drag it to move it.
@@ -219,6 +220,11 @@ Other behaviours:
   shows them under "Script Editor"; allow its notifications in System Settings if none appear.
 - **Keep the display awake**: the **Garder l'écran allumé** button under the quotas runs
   `caffeinate -d` until you click it again or quit the overlay.
+- **Weekly pace**: the weekly gauges are split in fifths, one per working day (Monday to Friday) of
+  the quota's week, the reset day being the first. A small triangle marks today's fifth: on a weekend
+  it stays on the Friday's, or on the Monday's when the week starts on a weekend. It is green while the
+  week's usage stays under today's share (20 % a weekday), orange in the last quarter of today's 20 %,
+  red once past it.
 
 ### Routines
 

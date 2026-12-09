@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
@@ -1206,6 +1206,8 @@ def hex_rgb(h):
 FUR_ORANGE, FUR_DARK, FUR_CREAM, INK_BLUE = hex_rgb(0xD9823B), hex_rgb(0x7B3F1E), hex_rgb(0xF6DFB8), hex_rgb(0x1B2230)
 EAR_PINK, SCREEN_CYAN, WHITE, ORANGE = hex_rgb(0xEFA77A), hex_rgb(0x45D4FF), (1.0, 1.0, 1.0), hex_rgb(0xFF9F0A)
 MASCOT_DISK, RING_WIDTH, RING_STEP, RING_GAP = 104, 5, 10, 70
+# Room around the outer ring, for the weekday marker; the coffee cup badge in the top left corner toggles the screen kept on.
+RING_MARGIN, CUP_INSET, CUP_RADIUS = 6, 18, 10
 
 
 def quota_rgb(p):
@@ -1220,6 +1222,49 @@ def splits_quota(q):
     return q["id"].startswith("seven_day")
 
 
+def workday_section(resets_at, now):
+    """Each fifth of a weekly gauge is one weekday (Monday to Friday) of the quota's week, the reset day being the
+    first. A weekend keeps the section of the weekday before it, or Monday's when the week starts on a weekend."""
+    if resets_at is None or not resets_at - 7 * 86400 <= now < resets_at:
+        return None
+    day = datetime.fromtimestamp(resets_at).date() - timedelta(days=7)
+    today = datetime.fromtimestamp(now).date()
+    workdays = 0
+    while day <= today:
+        workdays += day.weekday() < 5
+        day += timedelta(days=1)
+    return min(max(workdays, 1), QUOTA_SPLITS) - 1
+
+
+def pace_level(pct, k):
+    """The weekly pace: 0 while the quota stays under today's share (20 % a weekday), 1 in the last quarter of
+    today's 20 %, 2 once past it."""
+    budget = (k + 1) * 100 / QUOTA_SPLITS
+    return 2 if pct > budget else 1 if pct > budget - 25 / QUOTA_SPLITS else 0
+
+
+def cup_badge(side):
+    """The centre of the coffee cup badge, in the top right corner of the round overlay."""
+    return side - CUP_INSET, CUP_INSET
+
+
+def day_marker(cr, tip, angle, pct, k):
+    """A small triangle whose tip is at `tip`, pointing towards `angle` (radians, y down), coloured by the pace."""
+    bx, by = tip[0] - 4 * math.cos(angle), tip[1] - 4 * math.sin(angle)
+    sx, sy = -3.5 * math.sin(angle), 3.5 * math.cos(angle)
+    poly(cr, [tip, (bx + sx, by + sy), (bx - sx, by - sy)], close=True)
+    if pct < 0:
+        fill(cr, WHITE, 0.85)
+    else:
+        fill(cr, hex_rgb((0x34C759, 0xFF9F0A, 0xFF453A)[pace_level(pct, k)]))
+
+
+def draw_day_marker(widget, cr, k, pct):
+    w, h = widget.get_allocated_width(), widget.get_allocated_height()
+    day_marker(cr, (w * (k + 0.5) / QUOTA_SPLITS, h - 0.5), math.pi / 2, pct, k)
+    return False
+
+
 def draw_bar_splits(widget, cr):
     w, h = widget.get_allocated_width(), widget.get_allocated_height()
     cr.set_source_rgba(0, 0, 0, SPLIT_ALPHA)
@@ -1230,7 +1275,7 @@ def draw_bar_splits(widget, cr):
 
 
 def mascot_side(rings):
-    return MASCOT_DISK + 2 * (7 + (max(rings, 1) - 1) * RING_STEP + RING_WIDTH / 2 + 4)
+    return MASCOT_DISK + 2 * (7 + (max(rings, 1) - 1) * RING_STEP + RING_WIDTH / 2 + RING_MARGIN)
 
 
 class Saved:
@@ -1570,15 +1615,19 @@ def draw_body(cr, p, t):
         inked(cr, FUR_ORANGE, 1.4)
 
 
-def draw_cup(cr, x, y):
-    """A small coffee cup centred on (x, y), for the screen kept on."""
+def draw_cup(cr, x, y, on=True):
+    """A small coffee cup centred on (x, y): orange and full when the screen is kept on, dim and empty otherwise."""
+    color, alpha = (ORANGE, 1) if on else (WHITE, 0.6)
     rounded(cr, x - 4, y - 3, 6.5, 5.5, 1.2)
-    fill(cr, ORANGE)
+    if on:
+        fill(cr, color)
+    else:
+        stroke(cr, color, 1.1, alpha)
     cr.new_path()
     cr.arc(x + 2.7, y - 0.4, 1.7, -math.pi / 2, math.pi / 2)
-    stroke(cr, ORANGE, 1.1)
+    stroke(cr, color, 1.1, alpha)
     poly(cr, [(x - 5, y + 3.6), (x + 4, y + 3.6)])
-    stroke(cr, ORANGE, 1.2)
+    stroke(cr, color, 1.2, alpha)
 
 
 def draw_mascot_disk(cr, quotas, pose, t, caffeinated):
@@ -1607,6 +1656,11 @@ def draw_mascot_disk(cr, quotas, pose, t, caffeinated):
                 cr.new_path()
                 cr.arc(c, c, r, a - SPLIT_WIDTH / 2 / r, a + SPLIT_WIDTH / 2 / r)
                 cr.stroke()
+            k = workday_section(q["resets_at"], time.time())
+            if k is not None:
+                a = start + 2 * math.pi * arc * (k + 0.5) / QUOTA_SPLITS
+                d = r + RING_WIDTH / 2 + 1
+                day_marker(cr, (c + d * math.cos(a), c + d * math.sin(a)), a + math.pi, q["pct"], k)
         cr.select_font_face("sans-serif", 0, 1)
         cr.set_font_size(8.5)
         pct = "–" if q["pct"] < 0 else f"{q['pct']:.0f} %"
@@ -1620,10 +1674,9 @@ def draw_mascot_disk(cr, quotas, pose, t, caffeinated):
     with Saved(cr):
         cr.translate(c - MASCOT_DISK / 2, c - MASCOT_DISK / 2)
         draw_mascot(cr, MASCOT_DISK, pose, t)
-    if caffeinated:
-        oval(cr, 16, 16, 10, 10)
-        fill(cr, (0, 0, 0), 0.7)
-        draw_cup(cr, 16, 16)
+    oval(cr, *cup_badge(side), CUP_RADIUS, CUP_RADIUS)
+    fill(cr, (0, 0, 0), 0.7)
+    draw_cup(cr, *cup_badge(side), caffeinated)
 
 
 def dump():
@@ -1683,6 +1736,12 @@ def dump():
     assert [mascot_mood(rows, 4000) for rows in ([{"status": "busy", "updated": 0}, {"status": "idle", "updated": 3900}],
                                                 [{"status": "?", "updated": 0}], [{"status": "idle", "updated": 3500}], [])] == [
         "working", "alert", "idle", "sleeping"]
+    ts = lambda s: datetime.strptime(s, "%Y-%m-%d %H:%M").timestamp()
+    assert [workday_section(ts("2026-12-10 10:00"), ts(d)) for d in ("2026-12-03 12:00", "2026-12-04 09:00", "2026-12-05 09:00",
+                                                                     "2026-12-07 09:00", "2026-12-09 09:00", "2026-12-10 08:00")] == [0, 1, 1, 2, 4, 4]
+    assert [workday_section(ts("2026-12-12 09:00"), ts(d)) for d in ("2026-12-06 09:00", "2026-12-07 09:00", "2026-12-11 09:00",
+                                                                     "2026-12-12 08:00", "2026-12-12 10:00")] == [0, 0, 4, 4, None]
+    assert [pace_level(p, k) for k, p in ((0, 15), (0, 16), (0, 20.5), (2, 55), (2, 56), (2, 60), (2, 61))] == [0, 1, 2, 0, 1, 1, 2]
     assert [quota_letter({"id": i, "label": "x"}) for i in ("five_hour", "seven_day", "seven_day_opus", "other")] == ["S", "W", "O", "X"]
     assert trimmed([(0, 0), (4, 0), (4, 4)], 0.75) == [(0, 0), (4, 0), (4, 2.0)] and trimmed([(0, 0), (2, 0)], 1) == [(0, 0), (2, 0)]
     assert mix_poses(base_pose(), mascot_pose("sleeping", 1), 0.5)["night"] == 0.5
@@ -2724,6 +2783,14 @@ def run_gui():
                     if splits_quota(q):
                         bar.connect_after("draw", draw_bar_splits)
                     box.pack_start(line, False, False, 0)
+                    day = workday_section(q["resets_at"], now) if splits_quota(q) else None
+                    if day is not None:
+                        box.set_spacing(0)
+                        line.set_margin_bottom(1)
+                        marker = Gtk.DrawingArea()
+                        marker.set_size_request(-1, 5)
+                        marker.connect("draw", draw_day_marker, day, q["pct"])
+                        box.pack_start(marker, False, False, 0)
                     box.pack_start(bar, False, False, 0)
                     self.root.pack_start(box, False, False, 0)
                 awake = self.awake_cookie is not None
@@ -2858,6 +2925,7 @@ def run_gui():
             lines += [f"{quota_label(q)}{tr(' :', ':')} {q['pct']:.0f} % {fmt_reset(q['resets_at'], now)}" for q in self.mascot_quotas() if q["pct"] >= 0]
             lines += [f"{s['project']} — {status_label(s['status'])}" + (f" — {shorten(s['title'], 50)}" if s["title"] else "")
                       for s in self.sessions[:6]]
+            lines.append(tr("☕ : garder l'écran allumé", "☕: keep the screen on"))
             lines.append(tr("Clic : menu · glisser pour déplacer", "Click: menu · drag to move") if not self.use_layer else tr("Clic : menu", "Click: menu"))
             return "\n".join(lines)
 
@@ -2880,7 +2948,11 @@ def run_gui():
         def mascot_release(self, _w, event):
             if event.button == 1 and self.press:
                 self.press = None
-                self.menu.popup_at_pointer(event)
+                cx, cy = cup_badge(mascot_side(len(self.mascot_quotas())))
+                if math.hypot(event.x - cx, event.y - cy) <= CUP_RADIUS:
+                    self.toggle_awake()
+                else:
+                    self.menu.popup_at_pointer(event)
             return True
 
         def session_cards(self, now, spacing):

@@ -1079,6 +1079,46 @@ let splitOpacity = 0.35
 let splitWidth: CGFloat = 2
 func splitsQuota(_ q: QuotaRow) -> Bool { q.id.hasPrefix("seven_day") }
 
+// Each fifth of a weekly gauge is one weekday (Monday to Friday) of the quota's week, the reset day being the first.
+// A weekend keeps the section of the weekday before it, or Monday's when the week starts on a weekend.
+func workdaySection(_ resetsAt: Date?, now: Date, calendar cal: Calendar = .current) -> Int? {
+    guard let reset = resetsAt, now < reset, let start = cal.date(byAdding: .day, value: -7, to: reset), now >= start else { return nil }
+    let today = cal.startOfDay(for: now)
+    var day = cal.startOfDay(for: start), workdays = 0
+    while day <= today {
+        if ![1, 7].contains(cal.component(.weekday, from: day)) { workdays += 1 }
+        guard let next = cal.date(byAdding: .day, value: 1, to: day) else { break }
+        day = next
+    }
+    return min(max(workdays, 1), quotaSplits) - 1
+}
+
+// The weekly pace: 0 while the quota stays under today's share (20 % a weekday), 1 in the last quarter of today's
+// 20 %, 2 once past it.
+func paceLevel(_ pct: Double, section k: Int) -> Int {
+    let budget = Double(k + 1) * 100 / Double(quotaSplits)
+    return pct > budget ? 2 : pct > budget - 25 / Double(quotaSplits) ? 1 : 0
+}
+
+func dayMarkerColor(_ pct: Double, section k: Int) -> Color {
+    pct < 0 ? Color.white.opacity(0.85) : [Color.green, .orange, .red][paceLevel(pct, section: k)]
+}
+
+// A small triangle whose tip is at `tip`, pointing towards `angle` (radians, y down).
+func dayMarker(tip: CGPoint, angle: Double) -> Path {
+    let back = CGPoint(x: tip.x - 4 * cos(angle), y: tip.y - 4 * sin(angle))
+    let side = CGPoint(x: -3.5 * sin(angle), y: 3.5 * cos(angle))
+    return Path { p in
+        p.addLines([tip, CGPoint(x: back.x + side.x, y: back.y + side.y), CGPoint(x: back.x - side.x, y: back.y - side.y)])
+        p.closeSubpath()
+    }
+}
+
+func caffeinateHelp(_ on: Bool) -> String {
+    on ? t("Écran maintenu allumé : cliquez pour arrêter caffeinate -d", "Screen kept on: click to stop caffeinate -d")
+        : t("Lancer caffeinate -d (s'arrête avec l'overlay)", "Start caffeinate -d (stops with the overlay)")
+}
+
 struct QuotaBar: View {
     let q: QuotaRow
     let now: Date
@@ -1106,6 +1146,10 @@ struct QuotaBar: View {
                             Rectangle().fill(Color.black.opacity(splitOpacity))
                                 .frame(width: splitWidth)
                                 .offset(x: g.size.width * CGFloat(k) / CGFloat(quotaSplits) - splitWidth / 2)
+                        }
+                        if let k = workdaySection(q.resetsAt, now: now) {
+                            dayMarker(tip: CGPoint(x: g.size.width * (CGFloat(k) + 0.5) / CGFloat(quotaSplits), y: -0.5), angle: .pi / 2)
+                                .fill(dayMarkerColor(q.pct, section: k))
                         }
                     }
                 }
@@ -1148,7 +1192,7 @@ struct CaffeinateRow: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(on ? Color.orange : Color.primary)
-            .help(on ? t("Écran maintenu allumé : cliquez pour arrêter caffeinate -d", "Screen kept on: click to stop caffeinate -d") : t("Lancer caffeinate -d (s'arrête avec l'overlay)", "Start caffeinate -d (stops with the overlay)"))
+            .help(caffeinateHelp(on))
         }
     }
 }
@@ -1841,6 +1885,8 @@ let ringStep: CGFloat = 10
 // The rings leave a gap at the bottom, where each one shows its percentage.
 let ringGap: Double = 70
 let ringArc = (360 - ringGap) / 360
+// Room around the outer ring, for the weekday marker.
+let ringMargin: CGFloat = 6
 
 final class MascotHandleView: NSView {
     var onClick: () -> Void = {}
@@ -1884,7 +1930,7 @@ struct MascotView: View {
     var body: some View {
         let quotas = (store.quotas.isEmpty ? placeholderQuotas : store.quotas).filter { $0.id == "five_hour" || $0.id == "seven_day" }
         let mood = mascotMood(store.sessions, now: store.now)
-        let side = mascotDisk + 2 * (7 + CGFloat(max(quotas.count, 1) - 1) * ringStep + ringWidth / 2 + 4)
+        let side = mascotDisk + 2 * (7 + CGFloat(max(quotas.count, 1) - 1) * ringStep + ringWidth / 2 + ringMargin)
         VStack(spacing: 6) {
             ZStack {
                 Circle().fill(Color.black.opacity(0.45))
@@ -1910,6 +1956,12 @@ struct MascotView: View {
                                 .rotationEffect(.degrees(90 + ringGap / 2))
                                 .frame(width: 2 * r, height: 2 * r)
                         }
+                        if let k = workdaySection(q.resetsAt, now: store.now) {
+                            let a = (90 + ringGap / 2 + 360 * ringArc * (Double(k) + 0.5) / Double(quotaSplits)) * .pi / 180
+                            let d = Double(r + ringWidth / 2 + 1)
+                            dayMarker(tip: CGPoint(x: side / 2 + d * cos(a), y: side / 2 + d * sin(a)), angle: a + .pi)
+                                .fill(dayMarkerColor(q.pct, section: k))
+                        }
                     }
                     HStack(spacing: 0) {
                         Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
@@ -1932,16 +1984,22 @@ struct MascotView: View {
                     }
                 }
                 .frame(width: mascotDisk, height: mascotDisk)
-                if store.caffeinated {
-                    Image(systemName: "cup.and.saucer.fill").font(.system(size: 10)).foregroundStyle(Color.orange)
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(Color.black.opacity(0.7)))
-                        .offset(x: -side / 2 + 16, y: -side / 2 + 16)
-                }
             }
             .frame(width: side, height: side)
             .allowsHitTesting(false)
             .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
+            .overlay(alignment: .topTrailing) {
+                Button { store.toggleCaffeinate?() } label: {
+                    Image(systemName: store.caffeinated ? "cup.and.saucer.fill" : "cup.and.saucer").font(.system(size: 10))
+                        .foregroundStyle(store.caffeinated ? Color.orange : Color.white.opacity(0.6))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.black.opacity(0.7)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(caffeinateHelp(store.caffeinated))
+                .padding(8)
+            }
             if !store.sessions.isEmpty {
                 VStack(spacing: 4) {
                     if store.collapsed {
@@ -2871,6 +2929,12 @@ if CommandLine.arguments.contains("--dump") {
     let fmt = DateFormatter()
     fmt.dateFormat = "yyyy-MM-dd HH:mm"
     let friday = fmt.date(from: "2026-12-04 08:30")!, fridayEarly = fmt.date(from: "2026-12-04 07:59")!, saturday = fmt.date(from: "2026-12-05 09:00")!
+    let section = { (reset: String, now: String) in workdaySection(fmt.date(from: reset), now: fmt.date(from: now) ?? Date()) }
+    precondition(["2026-12-03 12:00", "2026-12-04 09:00", "2026-12-05 09:00", "2026-12-07 09:00", "2026-12-09 09:00", "2026-12-10 08:00"]
+        .map { section("2026-12-10 10:00", $0) } == [0, 1, 1, 2, 4, 4])
+    precondition([(0, 15), (0, 16), (0, 20.5), (2, 55), (2, 56), (2, 60), (2, 61)].map { paceLevel($0.1, section: $0.0) } == [0, 1, 2, 0, 1, 1, 2])
+    precondition(["2026-12-06 09:00", "2026-12-07 09:00", "2026-12-11 09:00", "2026-12-12 08:00"]
+        .map { section("2026-12-12 09:00", $0) } == [0, 0, 4, 4] && section("2026-12-12 09:00", "2026-12-12 10:00") == nil)
     let morning = Routine(name: "m", at: "08:00", days: ["mon", "tue", "wed", "thu", "fri"], cwd: "~/git", prompt: "/morning-recap")
     precondition(routineDue(morning, now: friday, lastRun: nil) && routineDue(morning, now: friday, lastRun: "2026-12-03"))
     precondition(!routineDue(morning, now: friday, lastRun: "2026-12-04") && !routineDue(morning, now: fridayEarly, lastRun: nil))
