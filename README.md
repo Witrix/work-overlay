@@ -13,8 +13,9 @@ A small always-on-top panel that shows what Claude Code is doing right now:
 
 - your plan quotas (5-hour session, week, per model) with time until reset;
 - tokens used in the last 5 hours and today;
-- every open Claude Code session: project, status, title and last action, plus the git branch of
-  its folder with the number of uncommitted files and the lines added and removed;
+- every open Claude Code session: project, status, title and last action, how full its context is,
+  plus the git branch of its folder with the number of uncommitted files, the lines added and removed
+  and the state of the branch's pull request;
 - the subagents each session is running, and what they are doing.
 
 ## Install
@@ -231,6 +232,18 @@ Other behaviours:
 - **Click a session** to bring its app to the front. VS Code opens the window of the session's
   folder, and the session's own tab when it runs in the Claude extension; Terminal and other apps
   are raised, not the exact tab.
+- **Pull request**: when the session's branch has a pull request on GitHub, its number follows the
+  branch, with the state of its checks (`CI ✓`, `CI ✗`, `CI …`) and of its review (approved, changes
+  requested, in review), or merged / closed. Click it to open the PR. A notification tells you when
+  its CI fails or turns green, when it is approved or changes are requested, and when it is merged.
+  It needs the [GitHub CLI](https://cli.github.com) installed and logged in (`gh auth login`); the
+  overlay runs `gh pr view <branch>` in the session's folder every 2 minutes (5 when the branch has
+  no PR yet), never on `main` or `master`.
+- **Context**: next to the tokens, a small ring fills up with the session's context, measured on
+  the last reply. 100 % is where Claude Code compacts the conversation by itself, learned per model
+  from the last automatic compaction in your transcripts of the last 30 days; it turns orange from
+  75 % and red from 90 %, time for a `/compact` or a fresh session. For a model that never compacted
+  in that time, the token count shows instead (`ctx 72k`). Hover it for the percentage and the details.
 - **Quota notifications**: a notification with a sound when a quota crosses 80 %, then 95 %. macOS
   shows them under "Script Editor"; allow its notifications in System Settings if none appear.
 - **Keep the display awake**: the **Garder l'écran allumé** button under the quotas runs
@@ -356,6 +369,8 @@ artifacts**, **Lancer un skill**, **Nouvelle session…** (also the button under
   `LINEAR_API_KEY` environment variable.
 - routines are read from the same `~/.config/work-overlay/routines.json`, and the menu's
   **Routines** list refreshes within a minute of an edit.
+- the pull request and context of each session show as on macOS; the PR notifications go through
+  `notify-send` when it is installed (`libnotify-bin` on Debian / Ubuntu).
 - clicking a session works for sessions in the herdr desktop app (it shows that session's terminal)
   and in VS Code (as on macOS). Sessions in another terminal or the desktop app are not clickable:
   Wayland does not let the overlay raise another app's window.
@@ -393,6 +408,8 @@ menu has the same entries as on Linux, with these differences:
   icon's menu.
 - **Lancer au démarrage** writes a `WorkOverlay` value in the registry key
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; untick it to remove the value.
+- The pull request and context of each session show as on macOS (`gh` on the PATH), the PR
+  notifications as balloons of the notification-area icon.
 - There are no routines. **Nouvelle session…** (also the button under the quotas), **Dossier par
   défaut** and **Ouvrir les sessions dans** work as on macOS; herdr support on Windows is in beta on herdr's side.
 - **Lancer un skill** in a terminal opens PowerShell (`pwsh` when installed, else Windows PowerShell). With

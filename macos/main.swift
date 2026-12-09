@@ -172,6 +172,256 @@ func fmtFiles(_ n: Int) -> String {
     n > 1 ? "\(n) \(t("fichiers", "files"))" : "\(n) \(t("fichier", "file"))"
 }
 
+struct PRInfo: Equatable {
+    let number: Int
+    let state: String
+    let draft: Bool
+    let checks: String
+    let review: String
+    let url: String
+}
+
+// statusCheckRollup mixes check runs (status + conclusion) and commit statuses (state). A cancelled run is
+// left out: it is usually one that a newer push replaced.
+func checksRollup(_ items: [[String: Any]]) -> String {
+    if items.isEmpty { return "" }
+    var pending = false
+    for c in items {
+        let conclusion = (c["conclusion"] as? String ?? "").uppercased()
+        let state = (c["state"] as? String ?? "").uppercased()
+        let status = (c["status"] as? String ?? "").uppercased()
+        if ["FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].contains(conclusion) || ["FAILURE", "ERROR"].contains(state) { return "fail" }
+        if (!status.isEmpty && status != "COMPLETED") || ["PENDING", "EXPECTED"].contains(state) { pending = true }
+    }
+    return pending ? "pending" : "pass"
+}
+
+let prFields = "number,state,isDraft,reviewDecision,statusCheckRollup,url"
+
+func parsePR(_ text: String) -> PRInfo? {
+    guard let o = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+          let number = o["number"] as? Int else { return nil }
+    return PRInfo(number: number,
+                  state: o["state"] as? String ?? "",
+                  draft: o["isDraft"] as? Bool ?? false,
+                  checks: checksRollup(o["statusCheckRollup"] as? [[String: Any]] ?? []),
+                  review: o["reviewDecision"] as? String ?? "",
+                  url: o["url"] as? String ?? "")
+}
+
+// What changed on a PR since the last fetch, worth a notification. Nothing the first time a PR is seen.
+func prEvents(old: PRInfo?, new: PRInfo?) -> [String] {
+    guard let old, let new, old.number == new.number else { return [] }
+    if new.state == "MERGED" { return old.state == "MERGED" ? [] : [t("fusionnée", "merged")] }
+    var out: [String] = []
+    if new.checks == "fail" && old.checks != "fail" { out.append(t("CI en échec", "CI failed")) }
+    if new.checks == "pass" && old.checks == "pending" { out.append(t("CI verte", "CI passed")) }
+    if new.review != old.review && new.review == "APPROVED" { out.append(t("approuvée", "approved")) }
+    if new.review != old.review && new.review == "CHANGES_REQUESTED" { out.append(t("modifications demandées", "changes requested")) }
+    return out
+}
+
+func prChecksLabel(_ c: String) -> String {
+    switch c {
+    case "pass": return "CI ✓"
+    case "fail": return "CI ✗"
+    case "pending": return "CI …"
+    default: return ""
+    }
+}
+
+func prReviewLabel(_ r: String) -> String {
+    switch r {
+    case "APPROVED": return t("approuvée", "approved")
+    case "CHANGES_REQUESTED": return t("modifs demandées", "changes requested")
+    case "REVIEW_REQUIRED": return t("en review", "in review")
+    default: return ""
+    }
+}
+
+func prHelp(_ p: PRInfo) -> String {
+    var parts = ["PR #\(p.number)"]
+    if p.state == "MERGED" { parts.append(t("fusionnée", "merged")) }
+    else if p.state == "CLOSED" { parts.append(t("fermée", "closed")) }
+    else {
+        if p.draft { parts.append(t("brouillon", "draft")) }
+        switch p.checks {
+        case "pass": parts.append(t("CI verte", "CI passed"))
+        case "fail": parts.append(t("CI en échec", "CI failed"))
+        case "pending": parts.append(t("CI en cours", "CI running"))
+        default: break
+        }
+        if !prReviewLabel(p.review).isEmpty { parts.append(prReviewLabel(p.review)) }
+    }
+    return parts.joined(separator: " · ") + " — " + t("cliquer pour l'ouvrir", "click to open it")
+}
+
+let ghPath: String? = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh", NSHomeDirectory() + "/.local/bin/gh"]
+    .first { FileManager.default.isExecutableFile(atPath: $0) }
+
+// The PR of each session's branch, read with gh off the scan queue: a session shows what the last fetch
+// found, refreshed every 2 minutes (5 without a PR, 10 once merged or closed). A failed fetch keeps the
+// PR already known.
+final class PRWatcher {
+    private let lock = NSLock()
+    private var cache: [String: (date: Date, info: PRInfo?)] = [:]
+    private var pending = Set<String>()
+    private let queue = DispatchQueue(label: "work-overlay.pr", attributes: .concurrent)
+
+    func get(cwd: String, branch: String, now: Date) -> PRInfo? {
+        guard let gh = ghPath, !cwd.isEmpty, !["main", "master"].contains(branch) else { return nil }
+        let key = cwd + "\n" + branch
+        lock.lock()
+        defer { lock.unlock() }
+        let c = cache[key]
+        let ttl: TimeInterval = c?.info == nil ? 300 : c?.info?.state == "OPEN" ? 120 : 600
+        if (c == nil || now.timeIntervalSince(c?.date ?? .distantPast) >= ttl) && !pending.contains(key) {
+            pending.insert(key)
+            queue.async { self.fetch(gh: gh, key: key, cwd: cwd, branch: branch) }
+        }
+        return c?.info
+    }
+
+    private func fetch(gh: String, key: String, cwd: String, branch: String) {
+        let info = readPR(gh: gh, cwd: cwd, branch: branch)
+        lock.lock()
+        let old = cache[key]?.info
+        cache[key] = (Date(), info ?? old)
+        pending.remove(key)
+        lock.unlock()
+        let events = prEvents(old: old, new: info)
+        if let info, !events.isEmpty {
+            notify("PR #\(info.number) · \((cwd as NSString).lastPathComponent)", events.joined(separator: " · "))
+        }
+    }
+}
+
+func readPR(gh: String, cwd: String, branch: String) -> PRInfo? {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: gh)
+    p.arguments = ["pr", "view", branch, "--json", prFields]
+    p.currentDirectoryURL = URL(fileURLWithPath: cwd)
+    var env = ProcessInfo.processInfo.environment
+    env["PATH"] = (gh as NSString).deletingLastPathComponent + ":/usr/bin:/bin:" + (env["PATH"] ?? "")
+    env["GH_PROMPT_DISABLED"] = "1"
+    p.environment = env
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = FileHandle.nullDevice
+    guard (try? p.run()) != nil else { return nil }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return p.terminationStatus == 0 ? parsePR(String(decoding: data, as: UTF8.self)) : nil
+}
+
+// Tokens in the context at the last reply: what the next request sends. Nothing after a compaction until
+// the next reply, nor when the tail holds no reply.
+func contextUsage(_ entries: [[String: Any]]) -> (tokens: Int, model: String)? {
+    for o in entries.reversed() {
+        let type = o["type"] as? String
+        if type == "system", o["subtype"] as? String == "compact_boundary" { return nil }
+        guard type == "assistant", (o["isSidechain"] as? Bool) != true,
+              let msg = o["message"] as? [String: Any],
+              let usage = msg["usage"] as? [String: Any] else { continue }
+        let model = msg["model"] as? String ?? ""
+        let tokens = num(usage["input_tokens"]) + num(usage["cache_creation_input_tokens"])
+            + num(usage["cache_read_input_tokens"]) + num(usage["output_tokens"])
+        if model == "<synthetic>" || tokens == 0 { continue }
+        return (tokens, model)
+    }
+    return nil
+}
+
+// When Claude Code compacts a conversation by itself, per model: the size of the context it compacted
+// at, from the last automatic compaction in the transcripts of the last 30 days. Read once in full,
+// then only what was appended. The model is the one of the last reply before the compaction.
+final class ContextLimits {
+    private var offsets: [String: UInt64] = [:]
+    private var lastModel: [String: String] = [:]
+    private var limits: [String: (date: Date, tokens: Int)] = [:]
+    private var scanned = false
+    private let lock = NSLock()
+
+    // False until the first scan is over: the thresholds are not known yet.
+    var ready: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return scanned
+    }
+    private let boundary = Data("\"compact_boundary\"".utf8)
+    private let modelMark = Data("\"model\":\"claude-".utf8)
+
+    func limit(_ model: String) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return limits[model]?.tokens
+    }
+
+    private func model(in line: Data) -> String? {
+        guard let r = line.range(of: modelMark, options: .backwards) else { return nil }
+        let start = r.lowerBound + 9
+        guard let end = line[start...].firstIndex(of: 0x22) else { return nil }
+        return String(decoding: line[start..<end], as: UTF8.self)
+    }
+
+    func scan() {
+        let cutoff = Date().addingTimeInterval(-30 * 86400)
+        guard let en = FileManager.default.enumerator(at: projectsDir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]) else { return }
+        var found: [String: (date: Date, tokens: Int)] = [:]
+        for case let url as URL in en where url.pathExtension == "jsonl" {
+            let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            guard let m = vals?.contentModificationDate, m >= cutoff else { continue }
+            let size = UInt64(vals?.fileSize ?? 0)
+            var off = offsets[url.path] ?? 0
+            if size < off { off = 0 }
+            if size == off { continue }
+            guard let h = try? FileHandle(forReadingFrom: url) else { continue }
+            try? h.seek(toOffset: off)
+            let data = (try? h.readToEnd()) ?? Data()
+            try? h.close()
+            guard let lastNL = data.lastIndex(of: 0x0A) else { continue }
+            let chunk = data[data.startIndex...lastNL]
+            offsets[url.path] = off + UInt64(chunk.count)
+            if chunk.range(of: boundary) == nil {
+                if let m = model(in: chunk) { lastModel[url.path] = m }
+                continue
+            }
+            for line in chunk.split(separator: 0x0A) {
+                if line.range(of: boundary) != nil,
+                   let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                   let meta = o["compactMetadata"] as? [String: Any], meta["trigger"] as? String == "auto",
+                   let model = lastModel[url.path], let date = parseDate(o["timestamp"]) {
+                    let tokens = num(meta["preTokens"])
+                    if tokens > 0, date > (found[model]?.date ?? .distantPast) { found[model] = (date, tokens) }
+                } else if let m = model(in: Data(line)) {
+                    lastModel[url.path] = m
+                }
+            }
+        }
+        lock.lock()
+        for (model, v) in found where v.date > (limits[model]?.date ?? .distantPast) { limits[model] = v }
+        scanned = true
+        lock.unlock()
+    }
+}
+
+func contextLevel(_ tokens: Int, _ limit: Int?) -> Int {
+    guard let limit, limit > 0 else { return 0 }
+    let pct = tokens * 100 / limit
+    return pct >= 90 ? 2 : pct >= 75 ? 1 : 0
+}
+
+func contextLabel(_ tokens: Int, _ limit: Int?) -> String {
+    guard let limit, limit > 0 else { return "ctx " + fmtTokens(tokens) }
+    return "ctx \(tokens * 100 / limit) %"
+}
+
+func contextHelp(_ tokens: Int, _ limit: Int?) -> String {
+    let base = t("Contexte : \(fmtTokens(tokens)) tokens", "Context: \(fmtTokens(tokens)) tokens")
+    guard let limit else { return base + t(" (seuil de compaction encore inconnu pour ce modèle)", " (compaction threshold not known yet for this model)") }
+    return base + t(", compaction automatique vers \(fmtTokens(limit))", ", automatic compaction around \(fmtTokens(limit))")
+}
+
 struct SessionRow: Identifiable, Equatable {
     let id: String
     let name: String
@@ -187,6 +437,9 @@ struct SessionRow: Identifiable, Equatable {
     let sessionId: String
     let inExtension: Bool
     let git: GitInfo?
+    var pr: PRInfo? = nil
+    var context: Int = 0
+    var contextLimit: Int? = nil
 }
 
 struct QuotaRow: Identifiable, Equatable, Codable {
@@ -358,6 +611,10 @@ final class SessionScanner {
     private var transcriptCache: [String: URL] = [:]
     private var titleCache: [String: String] = [:]
     private var gitCache: [String: (date: Date, info: GitInfo?)] = [:]
+    let prs = PRWatcher()
+    let limits = ContextLimits()
+    private let limitsQueue = DispatchQueue(label: "work-overlay.limits")
+    private var nextLimits = Date.distantPast
 
     private func git(_ cwd: String, now: Date) -> GitInfo? {
         if cwd.isEmpty { return nil }
@@ -425,6 +682,10 @@ final class SessionScanner {
     }
 
     func scan(ledger: Ledger, now: Date) -> [SessionRow] {
+        if now >= nextLimits {
+            nextLimits = now.addingTimeInterval(60)
+            limitsQueue.async { self.limits.scan() }
+        }
         let files = (try? FileManager.default.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil)) ?? []
         var rows: [SessionRow] = []
         for f in files where f.pathExtension == "json" {
@@ -438,8 +699,10 @@ final class SessionScanner {
             var updated = Date(timeIntervalSince1970: Double(num(o["updatedAt"])) / 1000)
             var title = ""
             var agentRows: [AgentRow] = []
+            var context: (tokens: Int, model: String)?
             if let t = transcript(for: sid) {
                 let tail = readTail(t, bytes: 160_000)
+                context = contextUsage(tail)
                 let (act, date) = lastActivity(tail)
                 activity = act
                 if let date { updated = max(updated, date) }
@@ -448,6 +711,7 @@ final class SessionScanner {
             }
             let status = o["status"] as? String ?? "?"
             if status != "busy" && title.isEmpty && activity.isEmpty && agentRows.isEmpty { continue }
+            let gitInfo = git(cwd, now: now)
             rows.append(SessionRow(id: "\(pid)-\(sid)",
                                    name: o["name"] as? String ?? (cwd as NSString).lastPathComponent,
                                    project: (cwd as NSString).lastPathComponent,
@@ -461,7 +725,10 @@ final class SessionScanner {
                                    cwd: cwd,
                                    sessionId: sid,
                                    inExtension: o["entrypoint"] as? String == "claude-vscode",
-                                   git: git(cwd, now: now)))
+                                   git: gitInfo,
+                                   pr: gitInfo.flatMap { prs.get(cwd: cwd, branch: $0.branch, now: now) },
+                                   context: limits.ready ? context?.tokens ?? 0 : 0,
+                                   contextLimit: context.flatMap { limits.limit($0.model) }))
         }
         return rows.sorted {
             if ($0.status == "busy") != ($1.status == "busy") { return $0.status == "busy" }
@@ -1267,6 +1534,7 @@ struct SessionHeader: View {
             Text(s.project).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             Text(statusLabel(s.status)).font(.system(size: 10)).foregroundStyle(statusColor(s.status))
             Spacer()
+            if s.context > 0 { ContextRing(tokens: s.context, limit: s.contextLimit) }
             Text(fmtTokens(s.tokens5h)).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit()
             Text(fmtAge(s.updated, now)).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit()
             Button { onStop(s) } label: {
@@ -1281,6 +1549,7 @@ struct SessionHeader: View {
 
 struct GitLine: View {
     let g: GitInfo
+    var pr: PRInfo? = nil
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "arrow.triangle.branch").font(.system(size: 9))
@@ -1288,8 +1557,71 @@ struct GitLine: View {
             if g.files > 0 { Text("· " + fmtFiles(g.files)).fixedSize() }
             if g.added > 0 { Text("+\(g.added)").foregroundStyle(Color.green).fixedSize() }
             if g.removed > 0 { Text("−\(g.removed)").foregroundStyle(Color.red).fixedSize() }
+            if let pr { PRBadge(pr: pr) }
         }
         .font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit()
+    }
+}
+
+// How full the context is, as a ring that fills clockwise from the top; the token count when the
+// compaction threshold of the model is not known.
+struct ContextRing: View {
+    let tokens: Int
+    let limit: Int?
+    var body: some View {
+        Group {
+            if let limit, limit > 0 {
+                let level = contextLevel(tokens, limit)
+                ZStack {
+                    Circle().stroke(Color.white.opacity(0.18), lineWidth: 1.8)
+                    Circle().trim(from: 0, to: min(1, Double(tokens) / Double(limit)))
+                        .stroke(level == 2 ? Color.red : level == 1 ? Color.orange : Color.white.opacity(0.7),
+                                style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+                .frame(width: 9, height: 9)
+                .padding(.horizontal, 1)
+                .contentShape(Rectangle())
+            } else {
+                Text("ctx " + fmtTokens(tokens)).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .help((limit == nil ? "" : contextLabel(tokens, limit) + " — ") + contextHelp(tokens, limit))
+    }
+}
+
+struct PRBadge: View {
+    let pr: PRInfo
+    var body: some View {
+        Button {
+            if let url = URL(string: pr.url) { NSWorkspace.shared.open(url) }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.triangle.pull").font(.system(size: 9))
+                Text("#\(pr.number)")
+                if pr.state == "MERGED" {
+                    Text(t("fusionnée", "merged")).foregroundStyle(Color.purple)
+                } else if pr.state == "CLOSED" {
+                    Text(t("fermée", "closed"))
+                } else {
+                    if pr.draft { Text(t("brouillon", "draft")) }
+                    if !pr.checks.isEmpty {
+                        Text(prChecksLabel(pr.checks))
+                            .foregroundStyle(pr.checks == "pass" ? Color.green : pr.checks == "fail" ? Color.red : Color.orange)
+                    }
+                    if !prReviewLabel(pr.review).isEmpty {
+                        Text(prReviewLabel(pr.review))
+                            .foregroundStyle(pr.review == "APPROVED" ? Color.green : pr.review == "CHANGES_REQUESTED" ? Color.orange : Color.secondary)
+                    }
+                }
+            }
+            .fixedSize()
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Capsule().fill(Color.white.opacity(0.08)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(prHelp(pr))
     }
 }
 
@@ -1300,7 +1632,7 @@ struct SessionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             SessionHeader(s: s, now: now, onStop: onStop)
-            if let g = s.git { GitLine(g: g) }
+            if let g = s.git { GitLine(g: g, pr: s.pr) }
             if !s.title.isEmpty {
                 Text(s.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
             }
@@ -4060,9 +4392,16 @@ if CommandLine.arguments.contains("--dump") {
     let now = Date()
     print("tokens 5h:", fmtTokens(ledger.total(since: now.addingTimeInterval(-5 * 3600))),
           "today:", fmtTokens(ledger.total(since: Calendar.current.startOfDay(for: now))))
-    for s in SessionScanner().scan(ledger: ledger, now: now) {
+    let scanner = SessionScanner()
+    scanner.limits.scan()
+    print("gh:", ghPath ?? "not found")
+    for s in scanner.scan(ledger: ledger, now: now) {
         print("[\(s.status)] \(ownerApp(s.pid)?.localizedName ?? "?") · \(s.project) — \(s.title) — \(s.activity) (\(fmtAge(s.updated, now)), \(fmtTokens(s.tokens5h)))")
         if let g = s.git { print("   git: \(g.branch) · \(fmtFiles(g.files)) +\(g.added) −\(g.removed)") }
+        if s.context > 0 { print("   \(contextHelp(s.context, s.contextLimit))") }
+        if let gh = ghPath, let g = s.git, !["main", "master"].contains(g.branch) {
+            print("   pr:", readPR(gh: gh, cwd: s.cwd, branch: g.branch).map(prHelp) ?? "none")
+        }
         for a in s.agents { print("   ↳ \(a.label) [\(a.kind)] \(a.activity)") }
     }
     for a in ArtifactScanner().scan() { print("artifact: \(a.title) (\(fmtAge(a.date, now))) \(a.url)") }
@@ -4079,6 +4418,30 @@ if CommandLine.arguments.contains("--dump") {
         == GitInfo(branch: "feat/x", files: 3, added: 12, removed: 3))
     precondition(parseGitInfo(status: "# branch.oid abc1234def\n# branch.head (detached)\n", shortstat: " 1 file changed, 1 insertion(+)\n")
         == GitInfo(branch: "abc1234", files: 0, added: 1, removed: 0))
+    let pr = parsePR(#"{"number":16,"state":"OPEN","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","url":"u","statusCheckRollup":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":""}]}"#)
+    precondition(pr == PRInfo(number: 16, state: "OPEN", draft: false, checks: "pending", review: "REVIEW_REQUIRED", url: "u"))
+    precondition(parsePR("no pull requests found") == nil)
+    precondition(checksRollup([]) == "" && checksRollup([["state": "SUCCESS"], ["conclusion": "CANCELLED", "status": "COMPLETED"]]) == "pass"
+        && checksRollup([["state": "PENDING"], ["conclusion": "FAILURE", "status": "COMPLETED"]]) == "fail")
+    if let pr {
+        let green = PRInfo(number: 16, state: "OPEN", draft: false, checks: "pass", review: "APPROVED", url: "u")
+        let red = PRInfo(number: 16, state: "OPEN", draft: false, checks: "fail", review: "CHANGES_REQUESTED", url: "u")
+        let merged = PRInfo(number: 16, state: "MERGED", draft: false, checks: "pass", review: "APPROVED", url: "u")
+        precondition(prEvents(old: nil, new: red).isEmpty && prEvents(old: red, new: red).isEmpty && prEvents(old: pr, new: nil).isEmpty)
+        precondition(prEvents(old: pr, new: green) == ["CI verte", "approuvée"])
+        precondition(prEvents(old: green, new: red) == ["CI en échec", "modifications demandées"])
+        precondition(prEvents(old: green, new: merged) == ["fusionnée"] && prEvents(old: merged, new: merged).isEmpty)
+    }
+    precondition(contextUsage([
+        ["type": "assistant", "message": ["model": "claude-x", "usage": ["input_tokens": 2, "cache_read_input_tokens": 70_000, "cache_creation_input_tokens": 5_000, "output_tokens": 100]]],
+        ["type": "assistant", "message": ["model": "<synthetic>", "usage": ["input_tokens": 0]]],
+    ]).map { "\($0.tokens) \($0.model)" } == "75102 claude-x")
+    precondition(contextUsage([
+        ["type": "assistant", "message": ["model": "claude-x", "usage": ["input_tokens": 9]]],
+        ["type": "system", "subtype": "compact_boundary"],
+    ]) == nil)
+    precondition(contextLabel(184_000, 368_000) == "ctx 50 %" && contextLabel(72_000, nil) == "ctx 72k"
+        && contextLevel(300_000, 368_000) == 1 && contextLevel(340_000, 368_000) == 2 && contextLevel(340_000, nil) == 0)
     precondition(parseGitInfo(status: "fatal: not a git repository", shortstat: "") == nil && fmtFiles(1) == "1 fichier" && fmtFiles(4) == "4 fichiers")
     let mood = { (rows: [(String, TimeInterval)]) in
         mascotMood(rows.map { SessionRow(id: "", name: "", project: "p", status: $0.0, title: "", activity: "", updated: Date(timeIntervalSinceNow: -$0.1),
