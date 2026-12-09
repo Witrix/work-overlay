@@ -1079,6 +1079,52 @@ let splitOpacity = 0.35
 let splitWidth: CGFloat = 2
 func splitsQuota(_ q: QuotaRow) -> Bool { q.id.hasPrefix("seven_day") }
 
+// Each fifth of a weekly gauge is one weekday (Monday to Friday) of the quota's week, the reset day being the first.
+// A weekend keeps the section of the weekday before it, or Monday's when the week starts on a weekend.
+func workdaySection(_ resetsAt: Date?, now: Date, calendar cal: Calendar = .current) -> Int? {
+    guard let reset = resetsAt, now < reset, let start = cal.date(byAdding: .day, value: -7, to: reset), now >= start else { return nil }
+    let today = cal.startOfDay(for: now)
+    var day = cal.startOfDay(for: start), workdays = 0
+    while day <= today {
+        if ![1, 7].contains(cal.component(.weekday, from: day)) { workdays += 1 }
+        guard let next = cal.date(byAdding: .day, value: 1, to: day) else { break }
+        day = next
+    }
+    return min(max(workdays, 1), quotaSplits) - 1
+}
+
+// The weekly pace: 0 while the quota stays under today's share (20 % a weekday), 1 in the last quarter of today's
+// 20 %, 2 once past it.
+func paceLevel(_ pct: Double, section k: Int) -> Int {
+    let budget = Double(k + 1) * 100 / Double(quotaSplits)
+    return pct > budget ? 2 : pct > budget - 25 / Double(quotaSplits) ? 1 : 0
+}
+
+func dayMarkerColor(_ pct: Double, section k: Int) -> Color {
+    pct < 0 ? Color.white.opacity(0.85) : [Color.green, .orange, .red][paceLevel(pct, section: k)]
+}
+
+// A small triangle whose tip is at `tip`, pointing towards `angle` (radians, y down).
+func dayMarker(tip: CGPoint, angle: Double) -> Path {
+    let back = CGPoint(x: tip.x - 4 * cos(angle), y: tip.y - 4 * sin(angle))
+    let side = CGPoint(x: -3.5 * sin(angle), y: 3.5 * cos(angle))
+    return Path { p in
+        p.addLines([tip, CGPoint(x: back.x + side.x, y: back.y + side.y), CGPoint(x: back.x - side.x, y: back.y - side.y)])
+        p.closeSubpath()
+    }
+}
+
+// Today's marker above a weekly gauge of this width, pointing down to it.
+func barDayMarker(section k: Int, width: CGFloat) -> Path {
+    let x: CGFloat = width * (CGFloat(k) + 0.5) / CGFloat(quotaSplits)
+    return dayMarker(tip: CGPoint(x: x, y: -0.5), angle: Double.pi / 2)
+}
+
+func caffeinateHelp(_ on: Bool) -> String {
+    on ? t("Écran maintenu allumé : cliquez pour arrêter caffeinate -d", "Screen kept on: click to stop caffeinate -d")
+        : t("Lancer caffeinate -d (s'arrête avec l'overlay)", "Start caffeinate -d (stops with the overlay)")
+}
+
 struct QuotaBar: View {
     let q: QuotaRow
     let now: Date
@@ -1106,6 +1152,10 @@ struct QuotaBar: View {
                             Rectangle().fill(Color.black.opacity(splitOpacity))
                                 .frame(width: splitWidth)
                                 .offset(x: g.size.width * CGFloat(k) / CGFloat(quotaSplits) - splitWidth / 2)
+                        }
+                        if let k = workdaySection(q.resetsAt, now: now) {
+                            barDayMarker(section: k, width: g.size.width)
+                                .fill(dayMarkerColor(q.pct, section: k))
                         }
                     }
                 }
@@ -1148,7 +1198,7 @@ struct CaffeinateRow: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(on ? Color.orange : Color.primary)
-            .help(on ? t("Écran maintenu allumé : cliquez pour arrêter caffeinate -d", "Screen kept on: click to stop caffeinate -d") : t("Lancer caffeinate -d (s'arrête avec l'overlay)", "Start caffeinate -d (stops with the overlay)"))
+            .help(caffeinateHelp(on))
         }
     }
 }
@@ -1841,6 +1891,8 @@ let ringStep: CGFloat = 10
 // The rings leave a gap at the bottom, where each one shows its percentage.
 let ringGap: Double = 70
 let ringArc = (360 - ringGap) / 360
+// Room around the outer ring, for the weekday marker.
+let ringMargin: CGFloat = 6
 
 final class MascotHandleView: NSView {
     var onClick: () -> Void = {}
@@ -1878,48 +1930,124 @@ struct MascotHandle: NSViewRepresentable {
     }
 }
 
+// A piece of a quota ring of radius r, from and to fractions of the whole circle, starting at the gap.
+struct RingStroke: View {
+    let r: CGFloat
+    let from: Double
+    let to: Double
+    let color: Color
+    var cap: CGLineCap = .round
+    var body: some View {
+        Circle().trim(from: from, to: to)
+            .stroke(color, style: StrokeStyle(lineWidth: ringWidth, lineCap: cap))
+            .rotationEffect(.degrees(90 + ringGap / 2))
+            .frame(width: 2 * r, height: 2 * r)
+    }
+}
+
+// The fraction of the circle where the k-th split of a weekly ring of radius r starts and ends.
+func ringSplit(_ k: Int, r: CGFloat) -> (from: Double, to: Double) {
+    let a: Double = ringArc * Double(k) / Double(quotaSplits)
+    let h: Double = Double(splitWidth) / 2 / (2 * Double.pi * Double(r))
+    return (a - h, a + h)
+}
+
+// Today's marker on a weekly ring of radius r, centred in a square of `side`, pointing to the ring.
+func ringDayMarker(section k: Int, r: CGFloat, side: CGFloat) -> Path {
+    let degrees: Double = 90 + ringGap / 2 + 360 * ringArc * (Double(k) + 0.5) / Double(quotaSplits)
+    let a: Double = degrees * Double.pi / 180
+    let d: Double = Double(r + ringWidth / 2 + 1)
+    let c: Double = Double(side) / 2
+    return dayMarker(tip: CGPoint(x: c + d * cos(a), y: c + d * sin(a)), angle: a + Double.pi)
+}
+
+// One quota ring around the chipmunk; a weekly one is split in fifths, with today's marker.
+struct QuotaRing: View {
+    let q: QuotaRow
+    let r: CGFloat
+    let side: CGFloat
+    let now: Date
+
+    var filled: Double { ringArc * min(1, q.pct / 100) }
+    var section: Int? { splitsQuota(q) ? workdaySection(q.resetsAt, now: now) : nil }
+    var pctText: String { q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %" }
+    var pctColor: Color { q.pct < 0 ? Color.secondary : quotaColor(q.pct) }
+
+    var body: some View {
+        ZStack {
+            RingStroke(r: r, from: 0, to: ringArc, color: Color.white.opacity(0.12))
+            if q.pct > 0 {
+                RingStroke(r: r, from: 0, to: filled, color: quotaColor(q.pct))
+                    .animation(.easeInOut(duration: 0.6), value: q.pct)
+            }
+            if splitsQuota(q) {
+                ForEach(1..<quotaSplits, id: \.self) { (k: Int) in
+                    let split = ringSplit(k, r: r)
+                    RingStroke(r: r, from: split.from, to: split.to, color: Color.black.opacity(splitOpacity), cap: .butt)
+                }
+            }
+            if let k = section {
+                ringDayMarker(section: k, r: r, side: side).fill(dayMarkerColor(q.pct, section: k))
+            }
+            label
+        }
+        .frame(width: side, height: side)
+    }
+
+    var label: some View {
+        HStack(spacing: 0) {
+            Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
+                .frame(width: 11, alignment: .leading)
+            Text(pctText).foregroundStyle(pctColor)
+                .frame(width: 25, alignment: .trailing)
+        }
+        .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
+        .fixedSize()
+        .offset(y: r)
+    }
+}
+
+// The card under the chipmunk, as wide collapsed as expanded so that toggling does not move it.
+struct MascotCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(6)
+            .frame(width: 340)
+            .background(VisualEffect())
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12)))
+    }
+}
+
+struct CaffeinateBadge: View {
+    let on: Bool
+    let toggle: () -> Void
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: on ? "cup.and.saucer.fill" : "cup.and.saucer").font(.system(size: 10))
+                .foregroundStyle(on ? Color.orange : Color.white.opacity(0.6))
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.black.opacity(0.7)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(caffeinateHelp(on))
+        .padding(8)
+    }
+}
+
 struct MascotView: View {
     @ObservedObject var store: Store
     @State private var blend = MoodBlend()
     var body: some View {
         let quotas = (store.quotas.isEmpty ? placeholderQuotas : store.quotas).filter { $0.id == "five_hour" || $0.id == "seven_day" }
         let mood = mascotMood(store.sessions, now: store.now)
-        let side = mascotDisk + 2 * (7 + CGFloat(max(quotas.count, 1) - 1) * ringStep + ringWidth / 2 + 4)
+        let side = mascotDisk + 2 * (7 + CGFloat(max(quotas.count, 1) - 1) * ringStep + ringWidth / 2 + ringMargin)
         VStack(spacing: 6) {
             ZStack {
                 Circle().fill(Color.black.opacity(0.45))
                 ForEach(Array(quotas.enumerated()), id: \.element.id) { i, q in
-                    let r = mascotDisk / 2 + 7 + CGFloat(i) * ringStep
-                    Circle().trim(from: 0, to: ringArc)
-                        .stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
-                        .rotationEffect(.degrees(90 + ringGap / 2))
-                        .frame(width: 2 * r, height: 2 * r)
-                    if q.pct > 0 {
-                        Circle().trim(from: 0, to: ringArc * min(1, q.pct / 100))
-                            .stroke(quotaColor(q.pct), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
-                            .rotationEffect(.degrees(90 + ringGap / 2))
-                            .frame(width: 2 * r, height: 2 * r)
-                            .animation(.easeInOut(duration: 0.6), value: q.pct)
-                    }
-                    if splitsQuota(q) {
-                        ForEach(1..<quotaSplits, id: \.self) { k in
-                            let a = ringArc * Double(k) / Double(quotaSplits)
-                            let h = Double(splitWidth / 2) / (2 * Double.pi * Double(r))
-                            Circle().trim(from: a - h, to: a + h)
-                                .stroke(Color.black.opacity(splitOpacity), style: StrokeStyle(lineWidth: ringWidth, lineCap: .butt))
-                                .rotationEffect(.degrees(90 + ringGap / 2))
-                                .frame(width: 2 * r, height: 2 * r)
-                        }
-                    }
-                    HStack(spacing: 0) {
-                        Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
-                            .frame(width: 11, alignment: .leading)
-                        Text(q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %").foregroundStyle(q.pct < 0 ? Color.secondary : quotaColor(q.pct))
-                            .frame(width: 25, alignment: .trailing)
-                    }
-                    .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
-                    .fixedSize()
-                        .offset(y: r)
+                    QuotaRing(q: q, r: mascotDisk / 2 + 7 + CGFloat(i) * ringStep, side: side, now: store.now)
                 }
                 TimelineView(.animation(minimumInterval: 1.0 / 30)) { tl in
                     Canvas { ctx, size in
@@ -1932,17 +2060,14 @@ struct MascotView: View {
                     }
                 }
                 .frame(width: mascotDisk, height: mascotDisk)
-                if store.caffeinated {
-                    Image(systemName: "cup.and.saucer.fill").font(.system(size: 10)).foregroundStyle(Color.orange)
-                        .frame(width: 20, height: 20)
-                        .background(Circle().fill(Color.black.opacity(0.7)))
-                        .offset(x: -side / 2 + 16, y: -side / 2 + 16)
-                }
             }
             .frame(width: side, height: side)
             .allowsHitTesting(false)
             .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
-            if !store.sessions.isEmpty {
+            .overlay(alignment: .topTrailing) { CaffeinateBadge(on: store.caffeinated, toggle: { store.toggleCaffeinate?() }) }
+            if store.sessionsLoading {
+                LoadingRow(text: t("Chargement des sessions…", "Loading sessions…")).modifier(MascotCard())
+            } else if !store.sessions.isEmpty {
                 VStack(spacing: 4) {
                     if store.collapsed {
                         ForEach(store.sessions.prefix(compactSessions)) { SessionLine(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
@@ -1981,11 +2106,7 @@ struct MascotView: View {
                     .buttonStyle(.plain)
                     .help(store.collapsed ? t("Déplier", "Expand") : t("Réduire", "Collapse"))
                 }
-                .padding(6)
-                .frame(width: store.collapsed ? 280 : 340)
-                .background(VisualEffect())
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12)))
+                .modifier(MascotCard())
             }
         }
         .id(store.language)
@@ -2871,6 +2992,12 @@ if CommandLine.arguments.contains("--dump") {
     let fmt = DateFormatter()
     fmt.dateFormat = "yyyy-MM-dd HH:mm"
     let friday = fmt.date(from: "2026-12-04 08:30")!, fridayEarly = fmt.date(from: "2026-12-04 07:59")!, saturday = fmt.date(from: "2026-12-05 09:00")!
+    let section = { (reset: String, now: String) in workdaySection(fmt.date(from: reset), now: fmt.date(from: now) ?? Date()) }
+    precondition(["2026-12-03 12:00", "2026-12-04 09:00", "2026-12-05 09:00", "2026-12-07 09:00", "2026-12-09 09:00", "2026-12-10 08:00"]
+        .map { section("2026-12-10 10:00", $0) } == [0, 1, 1, 2, 4, 4])
+    precondition([(0, 15), (0, 16), (0, 20.5), (2, 55), (2, 56), (2, 60), (2, 61)].map { paceLevel($0.1, section: $0.0) } == [0, 1, 2, 0, 1, 1, 2])
+    precondition(["2026-12-06 09:00", "2026-12-07 09:00", "2026-12-11 09:00", "2026-12-12 08:00"]
+        .map { section("2026-12-12 09:00", $0) } == [0, 0, 4, 4] && section("2026-12-12 09:00", "2026-12-12 10:00") == nil)
     let morning = Routine(name: "m", at: "08:00", days: ["mon", "tue", "wed", "thu", "fri"], cwd: "~/git", prompt: "/morning-recap")
     precondition(routineDue(morning, now: friday, lastRun: nil) && routineDue(morning, now: friday, lastRun: "2026-12-03"))
     precondition(!routineDue(morning, now: friday, lastRun: "2026-12-04") && !routineDue(morning, now: fridayEarly, lastRun: nil))
