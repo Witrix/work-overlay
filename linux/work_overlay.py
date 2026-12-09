@@ -306,7 +306,7 @@ def new_lines(offsets, cutoff):
             continue
         chunk = data[: last_nl + 1]
         offsets[key] = off + len(chunk)
-        yield st.st_mtime, chunk.split(b"\n")
+        yield key, st.st_mtime, chunk.split(b"\n")
 
 
 class ArtifactScanner:
@@ -315,7 +315,7 @@ class ArtifactScanner:
         self.by_url = {}
 
     def scan(self):
-        for mtime, lines in new_lines(self.offsets, time.time() - 30 * 86400):
+        for _path, mtime, lines in new_lines(self.offsets, time.time() - 30 * 86400):
             for line in lines:
                 if b'"url":"https://claude.ai/' not in line:
                     continue
@@ -791,7 +791,7 @@ class Ledger:
 
     def scan(self):
         cutoff = cutoff_time()
-        for _mtime, lines in new_lines(self.offsets, cutoff):
+        for _path, _mtime, lines in new_lines(self.offsets, cutoff):
             for line in lines:
                 if b'"usage"' not in line:
                     continue
@@ -876,6 +876,14 @@ def read_git_info(cwd):
     return parse_git_info(status, git("diff", "HEAD", "--shortstat") or "") if status else None
 
 
+def notify_send(title, text):
+    if shutil.which("notify-send"):
+        try:
+            subprocess.Popen(["notify-send", "-a", "Work overlay", title, text])
+        except OSError:
+            pass
+
+
 def fmt_files(n):
     return f"{n} {tr('fichiers', 'files') if n > 1 else tr('fichier', 'file')}"
 
@@ -901,11 +909,262 @@ class GitWatcher:
         self.pending.discard(cwd)
 
 
+PR_FIELDS = "number,state,isDraft,reviewDecision,statusCheckRollup,url"
+PR_FAILED = {"FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+
+
+def checks_rollup(items):
+    """statusCheckRollup mixes check runs (status + conclusion) and commit statuses (state). A cancelled run is
+    left out: it is usually one that a newer push replaced."""
+    if not items:
+        return ""
+    pending = False
+    for c in items:
+        conclusion = (c.get("conclusion") or "").upper()
+        state = (c.get("state") or "").upper()
+        status = (c.get("status") or "").upper()
+        if conclusion in PR_FAILED or state in ("FAILURE", "ERROR"):
+            return "fail"
+        if (status and status != "COMPLETED") or state in ("PENDING", "EXPECTED"):
+            pending = True
+    return "pending" if pending else "pass"
+
+
+def parse_pr(text):
+    try:
+        o = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(o, dict) or not isinstance(o.get("number"), int):
+        return None
+    return {"number": o["number"], "state": o.get("state") or "", "draft": bool(o.get("isDraft")),
+            "checks": checks_rollup(o.get("statusCheckRollup") or []), "review": o.get("reviewDecision") or "",
+            "url": o.get("url") or ""}
+
+
+def pr_events(old, new):
+    """What changed on a PR since the last fetch, worth a notification. Nothing the first time a PR is seen."""
+    if not old or not new or old["number"] != new["number"]:
+        return []
+    if new["state"] == "MERGED":
+        return [] if old["state"] == "MERGED" else [tr("fusionnée", "merged")]
+    out = []
+    if new["checks"] == "fail" and old["checks"] != "fail":
+        out.append(tr("CI en échec", "CI failed"))
+    if new["checks"] == "pass" and old["checks"] == "pending":
+        out.append(tr("CI verte", "CI passed"))
+    if new["review"] != old["review"] and new["review"] == "APPROVED":
+        out.append(tr("approuvée", "approved"))
+    if new["review"] != old["review"] and new["review"] == "CHANGES_REQUESTED":
+        out.append(tr("modifications demandées", "changes requested"))
+    return out
+
+
+def pr_checks_label(c):
+    return {"pass": "CI ✓", "fail": "CI ✗", "pending": "CI …"}.get(c, "")
+
+
+def pr_review_label(r):
+    return {"APPROVED": tr("approuvée", "approved"), "CHANGES_REQUESTED": tr("modifs demandées", "changes requested"),
+            "REVIEW_REQUIRED": tr("en review", "in review")}.get(r, "")
+
+
+def pr_parts(pr):
+    """The badge of a PR after its number, as (text, level) pairs; level is ok, warn, bad, merged or dim."""
+    if pr["state"] == "MERGED":
+        return [(tr("fusionnée", "merged"), "merged")]
+    if pr["state"] == "CLOSED":
+        return [(tr("fermée", "closed"), "dim")]
+    parts = [(tr("brouillon", "draft"), "dim")] if pr["draft"] else []
+    if pr["checks"]:
+        parts.append((pr_checks_label(pr["checks"]), {"pass": "ok", "fail": "bad"}.get(pr["checks"], "warn")))
+    if pr_review_label(pr["review"]):
+        parts.append((pr_review_label(pr["review"]), {"APPROVED": "ok", "CHANGES_REQUESTED": "warn"}.get(pr["review"], "dim")))
+    return parts
+
+
+def pr_help(pr):
+    parts = [f"PR #{pr['number']}"]
+    if pr["state"] == "MERGED":
+        parts.append(tr("fusionnée", "merged"))
+    elif pr["state"] == "CLOSED":
+        parts.append(tr("fermée", "closed"))
+    else:
+        if pr["draft"]:
+            parts.append(tr("brouillon", "draft"))
+        checks = {"pass": tr("CI verte", "CI passed"), "fail": tr("CI en échec", "CI failed"),
+                  "pending": tr("CI en cours", "CI running")}.get(pr["checks"])
+        if checks:
+            parts.append(checks)
+        if pr_review_label(pr["review"]):
+            parts.append(pr_review_label(pr["review"]))
+    return " · ".join(parts) + " — " + tr("cliquer pour l'ouvrir", "click to open it")
+
+
+def gh_path():
+    return shutil.which("gh") or next((p for p in (str(Path.home() / ".local/bin/gh"), "/usr/local/bin/gh") if os.access(p, os.X_OK)), None)
+
+
+def read_pr(cwd, branch, gh=None):
+    gh = gh or gh_path()
+    if not gh:
+        return None
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        r = subprocess.run([gh, "pr", "view", branch, "--json", PR_FIELDS], cwd=cwd, capture_output=True, text=True,
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=30, creationflags=flags,
+                           env={**os.environ, "GH_PROMPT_DISABLED": "1"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_pr(r.stdout) if r.returncode == 0 else None
+
+
+class PRWatcher:
+    """The PR of each session's branch, read with gh off the UI thread: a session shows what the last fetch
+    found, refreshed every 2 minutes (5 without a PR, 10 once merged or closed). A failed fetch keeps the PR
+    already known. What changed since the previous fetch waits in events for the UI to notify."""
+
+    def __init__(self):
+        self.gh = gh_path()
+        self.cache = {}
+        self.pending = set()
+        self.events = []
+        self.lock = threading.Lock()
+
+    def get(self, cwd, branch, now):
+        if not self.gh or not cwd or branch in ("main", "master"):
+            return None
+        key = (cwd, branch)
+        with self.lock:
+            date, info = self.cache.get(key, (0, None))
+            ttl = 300 if not info else 120 if info["state"] == "OPEN" else 600
+            if now - date >= ttl and key not in self.pending:
+                self.pending.add(key)
+                threading.Thread(target=self.refresh, args=(key,), daemon=True).start()
+        return info
+
+    def refresh(self, key):
+        info = read_pr(*key, gh=self.gh)
+        with self.lock:
+            old = self.cache.get(key, (0, None))[1]
+            self.cache[key] = (time.time(), info or old)
+            self.pending.discard(key)
+            events = pr_events(old, info)
+            if info and events:
+                self.events.append((f"PR #{info['number']} · {os.path.basename(key[0])}", " · ".join(events)))
+
+    def take_events(self):
+        with self.lock:
+            events, self.events = self.events, []
+        return events
+
+
+def context_usage(entries):
+    """Tokens in the context at the last reply: what the next request sends, with its model. None after a
+    compaction until the next reply, or when the tail holds no reply."""
+    for o in reversed(entries):
+        if o.get("type") == "system" and o.get("subtype") == "compact_boundary":
+            return None
+        msg = o.get("message") if o.get("type") == "assistant" and not o.get("isSidechain") else None
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))
+        model = msg.get("model") or ""
+        if model == "<synthetic>" or not tokens:
+            continue
+        return tokens, model
+    return None
+
+
+MODEL_MARK = b'"model":"claude-'
+
+
+def line_model(line):
+    i = line.rfind(MODEL_MARK)
+    if i < 0:
+        return None
+    start = i + 9
+    end = line.find(b'"', start)
+    return line[start:end].decode("utf-8", "replace") if end > 0 else None
+
+
+class ContextLimits:
+    """When Claude Code compacts a conversation by itself, per model: the size of the context it compacted at,
+    from the last automatic compaction in the transcripts of the last 30 days. Read once in full, then only
+    what was appended, off the UI thread. The model is the one of the last reply before the compaction."""
+
+    def __init__(self):
+        self.offsets = {}
+        self.models = {}
+        self.limits = {}
+        self.ready = False
+        self.next = 0
+        self.running = False
+
+    def limit(self, model):
+        found = self.limits.get(model)
+        return found[1] if found else None
+
+    def refresh(self, now):
+        if now < self.next or self.running:
+            return
+        self.next = now + 60
+        self.running = True
+
+        def work():
+            try:
+                self.scan()
+            finally:
+                self.running = False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def scan(self):
+        found = dict(self.limits)
+        for path, _mtime, lines in new_lines(self.offsets, time.time() - 30 * 86400):
+            for line in lines:
+                if b'"compact_boundary"' in line:
+                    try:
+                        o = json.loads(line)
+                    except ValueError:
+                        continue
+                    meta = o.get("compactMetadata") or {}
+                    model, date = self.models.get(path), parse_date(o.get("timestamp"))
+                    tokens = int(meta.get("preTokens") or 0)
+                    if meta.get("trigger") == "auto" and model and date and tokens and date > found.get(model, (0, 0))[0]:
+                        found[model] = (date, tokens)
+                elif MODEL_MARK in line:
+                    self.models[path] = line_model(line) or self.models.get(path)
+        self.limits = found
+        self.ready = True
+
+
+def context_level(tokens, limit):
+    if not limit:
+        return 0
+    pct = tokens * 100 // limit
+    return 2 if pct >= 90 else 1 if pct >= 75 else 0
+
+
+def context_label(tokens, limit):
+    return f"ctx {tokens * 100 // limit} %" if limit else "ctx " + fmt_tokens(tokens)
+
+
+def context_help(tokens, limit):
+    base = tr(f"Contexte : {fmt_tokens(tokens)} tokens", f"Context: {fmt_tokens(tokens)} tokens")
+    if not limit:
+        return base + tr(" (seuil de compaction encore inconnu pour ce modèle)", " (compaction threshold not known yet for this model)")
+    return base + tr(f", compaction automatique vers {fmt_tokens(limit)}", f", automatic compaction around {fmt_tokens(limit)}")
+
+
 class SessionScanner:
     def __init__(self):
         self.transcripts = {}
         self.titles = {}
         self.git = GitWatcher()
+        self.prs = PRWatcher()
+        self.limits = ContextLimits()
 
     def transcript(self, sid):
         p = self.transcripts.get(sid)
@@ -968,6 +1227,7 @@ class SessionScanner:
 
     def scan(self, ledger, now):
         rows = []
+        self.limits.refresh(now)
         if not SESSIONS_DIR.exists():
             return rows
         for f in SESSIONS_DIR.glob("*.json"):
@@ -981,10 +1241,11 @@ class SessionScanner:
                 continue
             cwd = o.get("cwd", "")
             updated = (o.get("updatedAt") or 0) / 1000
-            activity, title, agents = "", "", []
+            activity, title, agents, context = "", "", [], None
             path = self.transcript(sid)
             if path:
                 tail = read_tail(path, 160_000)
+                context = context_usage(tail)
                 activity, date = last_activity(tail)
                 if date:
                     updated = max(updated, date)
@@ -992,6 +1253,7 @@ class SessionScanner:
                 agents = self.agents(path, now)
             if o.get("status") != "busy" and not (title or activity or agents):
                 continue
+            git = self.git.get(cwd, now)
             rows.append({
                 "project": os.path.basename(cwd) or o.get("name", "?"),
                 "status": o.get("status", "?"),
@@ -1002,7 +1264,10 @@ class SessionScanner:
                 "pid": pid,
                 "cwd": cwd,
                 "agents": agents,
-                "git": self.git.get(cwd, now),
+                "git": git,
+                "pr": self.prs.get(cwd, git["branch"], now) if git else None,
+                "context": context[0] if context and self.limits.ready else 0,
+                "context_limit": self.limits.limit(context[1]) if context else None,
                 "herdr": herdr_terminal(pid),
                 "vscode": in_vscode(pid),
                 "session_id": sid,
@@ -2784,11 +3049,19 @@ def dump():
     now = time.time()
     start_of_day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     print("tokens 5h:", fmt_tokens(ledger.total(now - 5 * 3600)), "today:", fmt_tokens(ledger.total(start_of_day)))
-    for s in SessionScanner().scan(ledger, now):
+    scanner = SessionScanner()
+    scanner.limits.scan()
+    print("gh:", scanner.prs.gh or "not found")
+    for s in scanner.scan(ledger, now):
         print(f"[{s['status']}] {s['project']} — {s['title']} — {s['activity']} ({fmt_age(s['updated'], now)}, {fmt_tokens(s['tokens5h'])})")
         g = read_git_info(s["cwd"]) if s["cwd"] else None
         if g:
             print(f"   git: {g['branch']} · {fmt_files(g['files'])} +{g['added']} −{g['removed']}")
+        if s["context"]:
+            print("   " + context_help(s["context"], s["context_limit"]))
+        if g and scanner.prs.gh and g["branch"] not in ("main", "master"):
+            pr = read_pr(s["cwd"], g["branch"], scanner.prs.gh)
+            print("   pr:", pr_help(pr) if pr else "none")
         for a in s["agents"]:
             print(f"   ↳ {a['label']} [{a['kind']}] {a['activity']}")
     for a in ArtifactScanner().scan():
@@ -2812,6 +3085,31 @@ def dump():
     assert parse_git_info("# branch.oid abc1234def\n# branch.head (detached)\n", " 1 file changed, 1 insertion(+)\n") == {
         "branch": "abc1234", "files": 0, "added": 1, "removed": 0}
     assert parse_git_info("fatal: not a git repository", "") is None
+    pr = parse_pr('{"number":16,"state":"OPEN","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","url":"u","statusCheckRollup":'
+                  '[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},{"status":"IN_PROGRESS","conclusion":""}]}')
+    assert pr == {"number": 16, "state": "OPEN", "draft": False, "checks": "pending", "review": "REVIEW_REQUIRED", "url": "u"}
+    assert parse_pr("no pull requests found") is None
+    assert checks_rollup([]) == "" and checks_rollup([{"state": "SUCCESS"}, {"conclusion": "CANCELLED", "status": "COMPLETED"}]) == "pass"
+    assert checks_rollup([{"state": "PENDING"}, {"conclusion": "FAILURE", "status": "COMPLETED"}]) == "fail"
+    green = {**pr, "checks": "pass", "review": "APPROVED"}
+    red = {**pr, "checks": "fail", "review": "CHANGES_REQUESTED"}
+    merged = {**green, "state": "MERGED"}
+    assert pr_events(None, red) == [] and pr_events(red, red) == [] and pr_events(pr, None) == []
+    assert pr_events(pr, green) == [tr("CI verte", "CI passed"), tr("approuvée", "approved")]
+    assert pr_events(green, red) == [tr("CI en échec", "CI failed"), tr("modifications demandées", "changes requested")]
+    assert pr_events(green, merged) == [tr("fusionnée", "merged")] and pr_events(merged, merged) == []
+    assert pr_parts(red) == [("CI ✗", "bad"), (tr("modifs demandées", "changes requested"), "warn")]
+    assert pr_parts(merged) == [(tr("fusionnée", "merged"), "merged")]
+    assert context_usage([
+        {"type": "assistant", "message": {"model": "claude-x", "usage": {"input_tokens": 2, "cache_read_input_tokens": 70_000,
+                                                                       "cache_creation_input_tokens": 5_000, "output_tokens": 100}}},
+        {"type": "assistant", "message": {"model": "<synthetic>", "usage": {"input_tokens": 0}}},
+    ]) == (75_102, "claude-x")
+    assert context_usage([{"type": "assistant", "message": {"model": "claude-x", "usage": {"input_tokens": 9}}},
+                          {"type": "system", "subtype": "compact_boundary"}]) is None
+    assert line_model(b'{"message":{"model":"claude-opus-5-5","id":"m"}}') == "claude-opus-5-5" and line_model(b'{"model": "haiku"}') is None
+    assert context_label(184_000, 368_000) == "ctx 50 %" and context_label(72_000, None) == "ctx 72k"
+    assert context_level(300_000, 368_000) == 1 and context_level(340_000, 368_000) == 2 and context_level(340_000, None) == 0
     assert [(w["branch"], worktree_state_label(w["state"])) for w in parse_worktrees(
         "/r\t/r-wt/a\tfeat/a\tkept: local changes\nnoise\n/r\t/x\t?\tmerged into origin/main\n")] == [
         ("feat/a", "changements non commités"), ("?", "fusionnée")]
@@ -2920,6 +3218,9 @@ window { background-color: transparent; }
 .dot-other { color: #ff9f0a; }
 .dot-agent { color: #0a84ff; }
 .removed { color: #ff453a; }
+.merged { color: #bf5af2; }
+.pr-chip { background: rgba(255, 255, 255, 0.08); border: none; box-shadow: none; border-radius: 8px; padding: 0 5px;
+  min-height: 0; min-width: 0; color: rgba(255, 255, 255, 0.55); }
 .warn { color: #ff9f0a; font-size: 10px; }
 .flat { background: none; border: none; box-shadow: none; padding: 0 4px; color: #eee; min-height: 0; min-width: 0; }
 .toggle { font-size: 14px; padding: 2px 9px; }
@@ -3906,6 +4207,8 @@ def run_gui():
             if not self.loading:
                 self.ledger.scan()
                 self.sessions = self.scanner.scan(self.ledger, now)
+            for title, text in self.scanner.prs.take_events():
+                notify_send(title, text)
             self.render()
             return True
 
@@ -4283,7 +4586,53 @@ def run_gui():
             line.pack_end(stop, False, False, 0)
             line.pack_end(self.label(fmt_age(s["updated"], now), "small", "dim", ellipsize=False), False, False, 0)
             line.pack_end(self.label(fmt_tokens(s["tokens5h"]), "small", "dim", ellipsize=False), False, False, 0)
+            if s["context"]:
+                line.pack_end(self.context_ring(s["context"], s["context_limit"]), False, False, 0)
             return line
+
+        def context_ring(self, tokens, limit):
+            """How full the context is, as a ring that fills clockwise from the top; the token count when the
+            compaction threshold of the model is not known (or pycairo is missing)."""
+            hint = (context_label(tokens, limit) + " — " if limit else "") + context_help(tokens, limit)
+            if not limit or not has_pycairo():
+                ctx = self.label(context_label(tokens, limit), "small", "dim", ellipsize=False)
+                ctx.set_tooltip_text(hint)
+                return ctx
+            frac = min(1.0, tokens / limit)
+            rgb = ((1, 1, 1), (1, 0.62, 0.04), (1, 0.27, 0.23))[context_level(tokens, limit)]
+            area = Gtk.DrawingArea()
+            area.set_size_request(11, 11)
+            area.set_valign(Gtk.Align.CENTER)
+            area.set_tooltip_text(hint)
+
+            def draw(_w, cr):
+                cr.set_line_width(1.8)
+                cr.set_source_rgba(1, 1, 1, 0.18)
+                cr.arc(5.5, 5.5, 4, 0, 2 * math.pi)
+                cr.stroke()
+                cr.set_line_cap(1)
+                cr.set_source_rgba(*rgb, 0.7 if rgb == (1, 1, 1) else 1)
+                cr.arc(5.5, 5.5, 4, -math.pi / 2, -math.pi / 2 + 2 * math.pi * frac)
+                cr.stroke()
+                return False
+
+            area.connect("draw", draw)
+            return area
+
+        def pr_button(self, pr):
+            box = Gtk.Box(spacing=4)
+            box.pack_start(self.label(f"#{pr['number']}", "small", "dim", ellipsize=False), False, False, 0)
+            classes = {"ok": "dot-busy", "bad": "removed", "warn": "dot-other", "merged": "merged", "dim": "dim"}
+            for text, level in pr_parts(pr):
+                box.pack_start(self.label(text, "small", classes[level], ellipsize=False), False, False, 0)
+            button = Gtk.Button()
+            button.add(box)
+            button.get_style_context().add_class("pr-chip")
+            button.set_valign(Gtk.Align.CENTER)
+            button.set_tooltip_text(pr_help(pr))
+            if pr["url"]:
+                button.connect("clicked", lambda *_: subprocess.Popen(["xdg-open", pr["url"]]))
+            return button
 
         def session_card(self, s, now):
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
@@ -4299,6 +4648,8 @@ def run_gui():
                     line.pack_start(self.label(f"+{g['added']}", "small", "dot-busy", ellipsize=False), False, False, 0)
                 if g["removed"]:
                     line.pack_start(self.label(f"−{g['removed']}", "small", "removed", ellipsize=False), False, False, 0)
+                if s["pr"]:
+                    line.pack_start(self.pr_button(s["pr"]), False, False, 0)
                 card.pack_start(line, False, False, 0)
             if s["title"]:
                 card.pack_start(self.label(s["title"], "session-title"), False, False, 0)

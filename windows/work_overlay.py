@@ -41,6 +41,8 @@ RUN_NAME = "WorkOverlay"
 BG, CARD, BORDER, TROUGH = "#18181c", "#27272b", "#3a3a40", "#3a3a3f"
 FG, DIM = "#eeeeee", "#9a9aa0"
 GREEN, GREY, ORANGE, BLUE, RED = "#34c759", "#8e8e93", "#ff9f0a", "#0a84ff", "#ff453a"
+PURPLE = "#bf5af2"
+PR_COLORS = {"ok": GREEN, "bad": RED, "warn": ORANGE, "merged": PURPLE, "dim": DIM}
 COMPACT_SESSIONS = 3
 AWAKE_BG = "#55391a"
 ES_CONTINUOUS, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000002
@@ -941,6 +943,9 @@ def run_gui(smoke=False):
             if not self.loading:
                 self.ledger.scan()
                 self.sessions = self.scanner.scan(self.ledger, now)
+            for title, text in self.scanner.prs.take_events():
+                if self.tray:
+                    self.tray.notify(title, text)
             self.render()
             if reschedule:
                 self.root.after(1500, self.tick)
@@ -1080,7 +1085,20 @@ def run_gui(smoke=False):
                 lambda p: self.button(p, "■", lambda: self.confirm_stop(s)),
                 lambda p: L(p, core.fmt_age(s["updated"], now), "small", DIM),
                 lambda p: L(p, core.fmt_tokens(s["tokens5h"]), "small", DIM),
-            ])
+            ] + ([lambda p: self.context_ring(p, s["context"], s["context_limit"])] if s["context"] else []))
+
+        def context_ring(self, parent, tokens, limit):
+            if not limit:
+                return self.label(parent, core.context_label(tokens, limit), "small", DIM)
+            size = self.px(11)
+            ring = tk.Canvas(parent, width=size, height=size, bg=parent["bg"], highlightthickness=0, bd=0)
+            pad, width = self.px(2), max(2, self.px(2))
+            box = (pad, pad, size - pad, size - pad)
+            ring.create_oval(*box, outline=BORDER, width=width)
+            extent = -359.9 * min(1.0, tokens / limit)
+            color = ("#b8b8bc", ORANGE, RED)[core.context_level(tokens, limit)]
+            ring.create_arc(*box, start=90, extent=extent, style="arc", outline=color, width=width)
+            return ring
 
         def session_card(self, parent, s, now):
             L = self.label
@@ -1089,13 +1107,19 @@ def run_gui(smoke=False):
             self.session_line(card, s, now)
             g = s["git"]
             if g:
-                parts = [lambda p: L(p, "⎇ " + g["branch"], "small", DIM, inner - self.px(150))]
+                room = inner - self.px(260 if s["pr"] else 150)
+                parts = [lambda p: L(p, "⎇ " + g["branch"], "small", DIM, room)]
                 if g["files"]:
                     parts.append(lambda p: L(p, "· " + core.fmt_files(g["files"]), "small", DIM))
                 if g["added"]:
                     parts.append(lambda p: L(p, f"+{g['added']}", "small", GREEN))
                 if g["removed"]:
                     parts.append(lambda p: L(p, f"−{g['removed']}", "small", RED))
+                pr = s["pr"]
+                if pr:
+                    parts.append(lambda p: self.button(p, f"#{pr['number']}", lambda: webbrowser.open(pr["url"]), "small"))
+                    for text, level in core.pr_parts(pr):
+                        parts.append(lambda p, text=text, level=level: L(p, text, "small", PR_COLORS[level]))
                 self.row(card, parts).pack_configure(pady=(self.px(3), 0))
             if s["title"]:
                 L(card, s["title"], "session", FG, inner).pack(fill="x", pady=(self.px(3), 0))
