@@ -1388,13 +1388,14 @@ func blink(_ t: Double, every: Double = 3.7) -> Double {
 }
 
 // Everything that moves, as numbers, so that two moods can blend into each other.
+// headX / headY turn the face (-1 … 1), lookX / lookY move the pupils.
 struct Pose {
-    var bob = 0.0, squash = 0.0, tailBase = 0.0, tailTip = 0.0, tilt = 0.0
+    var bob = 0.0, squash = 0.0, tailBase = 0.0, tailTip = 0.0, tilt = 0.0, headX = 0.0, headY = 0.0
     var eyeOpen = 1.0, lookX = 0.0, lookY = 0.0, happy = 0.0, mouth = 0.0, ear = 0.0
-    var tablet = 1.0, glow = 0.25, tap = 0.0, code = 0.0, night = 0.0, alert = 0.0, zzz = 0.0, facing = 1.0
+    var tablet = 1.0, glow = 0.25, tap = 0.0, code = 0.0, night = 0.0, alert = 0.0, zzz = 0.0
 
-    static let keys: [WritableKeyPath<Pose, Double>] = [\.bob, \.squash, \.tailBase, \.tailTip, \.tilt, \.eyeOpen, \.lookX, \.lookY,
-                                                        \.happy, \.mouth, \.ear, \.tablet, \.glow, \.tap, \.code, \.night, \.alert, \.zzz, \.facing]
+    static let keys: [WritableKeyPath<Pose, Double>] = [\.bob, \.squash, \.tailBase, \.tailTip, \.tilt, \.headX, \.headY, \.eyeOpen, \.lookX, \.lookY,
+                                                        \.happy, \.mouth, \.ear, \.tablet, \.glow, \.tap, \.code, \.night, \.alert, \.zzz]
     static func mix(_ a: Pose, _ b: Pose, _ k: Double) -> Pose {
         var r = a
         for key in keys { r[keyPath: key] = a[keyPath: key] + (b[keyPath: key] - a[keyPath: key]) * k }
@@ -1414,10 +1415,10 @@ func mascotPose(_ m: Mood, _ t: Double) -> Pose {
         p.squash = (1 - beat) * 0.03
         p.tailBase = 4 * sin(t * 1.3)
         p.tailTip = 8 * sin(t * 1.3 - 0.8)
-        p.tilt = 6 + 2 * sin(t * 5)
+        p.tilt = 2 * sin(t * 2.5)
+        p.headY = 0.7
         p.eyeOpen = blink(t, every: 4.3)
-        p.lookX = 0.8
-        p.lookY = 1
+        p.lookY = 1.2
         p.happy = clamp01((c - 0.7) / 0.04) * clamp01((1 - c) / 0.04)
         p.tap = 1.4
         p.glow = 0.65 + 0.35 * sin(t * 4)
@@ -1429,10 +1430,10 @@ func mascotPose(_ m: Mood, _ t: Double) -> Pose {
         p.squash = hop >= 0.35 && hop < 0.47 ? 0.07 * sin((hop - 0.35) / 0.12 * .pi) : -air * 0.04
         p.tailBase = 9 * sin(t * 5.5)
         p.tailTip = 17 * sin(t * 5.5 - 1)
-        p.tilt = -8
+        p.tilt = 5 * sin(t * 4)
+        p.headY = -0.5
         p.eyeOpen = blink(t)
-        p.lookX = 0.4
-        p.lookY = -0.9
+        p.lookY = -1
         p.ear = 8 * sin(t * 14)
         p.mouth = 0.6
         p.glow = 0.35
@@ -1443,6 +1444,7 @@ func mascotPose(_ m: Mood, _ t: Double) -> Pose {
         p.squash = breathe * 0.012
         p.tailBase = 5 * sin(t * 1.1)
         p.tailTip = 10 * sin(t * 1.1 - 0.8)
+        p.headX = 0.7 * sin(t * 0.45)
         p.lookX = 1.1 * sin(t * 0.45)
         p.tilt = 3 * sin(t * 0.45 + 0.3)
         p.eyeOpen = blink(t)
@@ -1453,7 +1455,7 @@ func mascotPose(_ m: Mood, _ t: Double) -> Pose {
             let k = sin(yawn / 0.16 * .pi)
             p.mouth = k
             p.eyeOpen = min(p.eyeOpen, 1 - 0.85 * k)
-            p.tilt -= 7 * k
+            p.headY -= 0.5 * k
         }
     case .sleeping:
         let breathe = sin(t * 1.3)
@@ -1461,7 +1463,8 @@ func mascotPose(_ m: Mood, _ t: Double) -> Pose {
         p.squash = -breathe * 0.025
         p.tailBase = -4 + 2 * sin(t * 0.9)
         p.tailTip = -8 + 4 * sin(t * 0.9 - 0.6)
-        p.tilt = 13 + 1.5 * breathe
+        p.tilt = 10 + 1.5 * breathe
+        p.headY = 0.6
         p.eyeOpen = 0
         p.tablet = 0
         p.glow = 0
@@ -1490,9 +1493,9 @@ final class MoodBlend {
     private var mouse = CGPoint.zero
     private var movedAt = -100.0
     private var lastT = 0.0
-    private var attention = 0.0, gazeX = 0.0, gazeY = 0.0, facing = 1.0, faceTarget = 1.0
+    private var attention = 0.0, gazeX = 0.0, gazeY = 0.0
 
-    // While the mouse moves (and for 4 s after), the chipmunk looks at it, and turns around when it passes on its left.
+    // While the mouse moves (and for 4 s after), the chipmunk turns its head and its eyes to it.
     func follow(_ m: CGPoint, from c: CGPoint, t: Double, pose p: inout Pose) {
         if hypot(m.x - mouse.x, m.y - mouse.y) > 1 {
             mouse = m
@@ -1502,20 +1505,20 @@ final class MoodBlend {
         lastT = t
         func ease(_ v: inout Double, _ target: Double, _ rate: Double) { v += (target - v) * min(1, dt * rate) }
         let dx = Double(m.x - c.x), dy = Double(c.y - m.y)
-        let awake = t - movedAt < 4 && p.night < 0.5
-        ease(&attention, awake ? 1 : 0, 3)
-        if !awake || dx > 30 { faceTarget = 1 } else if dx < -30 { faceTarget = -1 }
-        ease(&facing, faceTarget, 6)
-        ease(&gazeX, max(-1, min(1.2, dx * faceTarget / 120)), 10)
-        ease(&gazeY, max(-1, min(1.2, dy / 120)), 10)
-        p.lookX += (1.4 * gazeX - p.lookX) * attention
-        p.lookY += (1.4 * gazeY - p.lookY) * attention
-        p.tilt += 7 * gazeY * attention
-        p.facing = facing
+        let d = max(1, hypot(dx, dy))
+        let reach = min(1, d / 90)
+        ease(&attention, t - movedAt < 4 && p.night < 0.5 ? 1 : 0, 3)
+        ease(&gazeX, dx / d * reach, 8)
+        ease(&gazeY, dy / d * reach, 8)
+        p.headX += (gazeX - p.headX) * attention
+        p.headY += (gazeY - p.headY) * attention
+        p.lookX += (1.3 * gazeX - p.lookX) * attention
+        p.lookY += (1.3 * gazeY - p.lookY) * attention
+        p.tilt += (5 * gazeX - p.tilt) * attention
     }
 }
 
-// The chipmunk of the logo, drawn in a 100 × 100 box and moved by the clock.
+// The chipmunk of the logo, seen from the front, drawn in a 100 × 100 box and moved by the clock.
 func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) {
     var ctx = base
     ctx.scaleBy(x: size.width / 100, y: size.height / 100)
@@ -1527,42 +1530,43 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     scene.clip(to: disk)
 
     if p.night > 0.01 {
-        for (i, s) in [(18.0, 30.0), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (40, 22)].enumerated() {
+        for (i, s) in [(18.0, 30.0), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (76, 14)].enumerated() {
             let a = p.night * (0.35 + 0.65 * (0.5 + 0.5 * sin(t * 1.7 + Double(i) * 2.3)))
             let r = 0.6 + 0.4 * Double(i % 3)
             scene.fill(oval(s.0, s.1, r, r), with: .color(.white.opacity(a)))
         }
         var moon = scene
         moon.opacity = p.night
-        moon.fill(oval(44, 8, 5, 5), with: .color(rgb(0xFBE7B5)))
-        moon.fill(oval(46.5, 6.2, 4.4, 4.4), with: .color(rgb(0x0E1220)))
+        moon.fill(oval(22, 18, 5, 5), with: .color(rgb(0xFBE7B5)))
+        moon.fill(oval(24.5, 16.2, 4.4, 4.4), with: .color(rgb(0x0E1220)))
     }
 
-    let win = CGRect(x: 26, y: 12, width: 56, height: 38)
+    let win = CGRect(x: 22, y: 10, width: 56, height: 34)
     let winAlpha = (0.22 + 0.2 * p.code) * (1 - 0.6 * p.night)
     scene.stroke(Path(roundedRect: win, cornerRadius: 4), with: .color(screenCyan.opacity(winAlpha)), lineWidth: 1.5)
-    for i in 0..<3 { scene.fill(oval(70 + CGFloat(i) * 4, 17, 1.1, 1.1), with: .color(screenCyan.opacity(winAlpha * 1.6))) }
+    for i in 0..<3 { scene.fill(oval(66 + CGFloat(i) * 4, 15, 1.1, 1.1), with: .color(screenCyan.opacity(winAlpha * 1.6))) }
     var lines = scene
-    lines.clip(to: Path(CGRect(x: win.minX, y: 21, width: win.width, height: win.maxY - 23)))
+    lines.clip(to: Path(CGRect(x: win.minX, y: 19, width: win.width, height: win.maxY - 21)))
     let scroll = frac(t * 0.8) * p.code
     let row = Int(floor(t * 0.8))
     for i in 0..<6 {
-        let y = 24 + (Double(i) - scroll) * 5
+        let y = 22 + (Double(i) - scroll) * 5
         let n = p.code > 0.5 ? row + i : i
         let indent = Double((n * 7) % 3) * 4
         let w = 8 + Double((n * 13) % 5) * 3.5
-        let fade = clamp01((y - 21) / 4)
-        streak(lines, Path { $0.move(to: CGPoint(x: 31 + indent, y: y)); $0.addLine(to: CGPoint(x: 31 + indent + w, y: y)) },
+        let fade = clamp01((y - 19) / 4)
+        streak(lines, Path { $0.move(to: CGPoint(x: 27 + indent, y: y)); $0.addLine(to: CGPoint(x: 27 + indent + w, y: y)) },
                screenCyan.opacity((0.14 + 0.22 * p.code) * fade * (1 - 0.6 * p.night)), 1.6)
     }
 
     var body = scene
     body.translateBy(x: 50, y: 100 + p.bob)
-    body.scaleBy(x: (1 + p.squash) * p.facing, y: 1 - p.squash)
+    body.scaleBy(x: 1 + p.squash, y: 1 - p.squash)
     body.translateBy(x: -50, y: -100)
 
-    let tailRoot = CGPoint(x: 42, y: 78)
+    let tailRoot = CGPoint(x: 40, y: 80)
     func bend(_ x: Double, _ y: Double) -> CGPoint {
+        let x = x - 6
         let a = (p.tailBase + (p.tailTip - p.tailBase) * clamp01((78 - y) / 58)) * .pi / 180
         let dx = x - tailRoot.x, dy = y - tailRoot.y
         return CGPoint(x: tailRoot.x + dx * cos(a) - dy * sin(a), y: tailRoot.y + dx * sin(a) + dy * cos(a))
@@ -1586,56 +1590,88 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
         $0.addCurve(to: bend(16, 54), control1: bend(22, 78), control2: bend(15, 66))
     }, furCream, 2)
 
-    inked(body, oval(55, 84, 23, 22), furOrange)
-    streak(body, Path { $0.move(to: CGPoint(x: 37, y: 72)); $0.addQuadCurve(to: CGPoint(x: 39, y: 98), control: CGPoint(x: 33, y: 85)) }, furDark, 3.5)
-    streak(body, Path { $0.move(to: CGPoint(x: 41, y: 70)); $0.addQuadCurve(to: CGPoint(x: 43, y: 98), control: CGPoint(x: 38, y: 84)) }, furCream, 2.5)
-    body.fill(oval(63, 86, 12, 16), with: .color(furCream))
+    inked(body, oval(50, 88, 24, 23), furOrange)
+    body.fill(oval(50, 90, 13.5, 17), with: .color(furCream))
+    for side in [-1.0, 1.0] {
+        streak(body, Path { $0.move(to: CGPoint(x: 50 + side * 18, y: 74)); $0.addQuadCurve(to: CGPoint(x: 50 + side * 21, y: 98), control: CGPoint(x: 50 + side * 23, y: 85)) }, furDark, 3)
+    }
 
-    let head = rotated(body, p.tilt, around: CGPoint(x: 54, y: 64))
-    var ear = rotated(head, -22, around: CGPoint(x: 45, y: 31))
-    inked(ear, oval(45, 31, 5, 7.5), furDark, 1.8)
-    ear = rotated(head, 14 + p.ear, around: CGPoint(x: 61, y: 35))
-    inked(ear, oval(61, 29, 5.5, 8), furOrange, 1.8)
-    ear.fill(oval(61, 30, 2.8, 5), with: .color(earPink))
+    let hx = p.headX, hy = p.headY
+    var head = rotated(body, p.tilt, around: CGPoint(x: 50, y: 66))
+    head.translateBy(x: 1.5 * hx, y: 1.2 * hy)
+    for side in [-1.0, 1.0] {
+        let ex = 50 + side * 15 - 1.2 * hx, ey = 30.5 - 0.8 * hy
+        let ear = rotated(head, side * (20 + (side > 0 ? p.ear : 0)), around: CGPoint(x: ex, y: ey + 6))
+        inked(ear, oval(ex, ey, 5.5, 7.5), furOrange, 1.8)
+        ear.fill(oval(ex, ey + 1, 2.8, 4.6), with: .color(earPink))
+    }
+    inked(head, oval(50, 48, 21, 18.5), furOrange)
 
-    inked(head, oval(56, 47, 20, 18), furOrange)
-    streak(head, Path { $0.move(to: CGPoint(x: 40, y: 42)); $0.addQuadCurve(to: CGPoint(x: 68, y: 38), control: CGPoint(x: 52, y: 31)) }, furDark, 3.5)
-    streak(head, Path { $0.move(to: CGPoint(x: 42, y: 48)); $0.addQuadCurve(to: CGPoint(x: 61, y: 46), control: CGPoint(x: 51, y: 41)) }, furCream, 3)
-    inked(head, oval(62, 55, 12, 8.5 + 0.4 * p.code * sin(t * 9)), furCream, 1.4)
-    inked(head, oval(72, 49, 7.5, 6), furCream, 1.4)
-    head.fill(oval(78.5, 46.5, 2.6, 2), with: .color(inkBlue))
+    var face = head
+    face.clip(to: oval(50, 48, 20, 17.5))
+    face.translateBy(x: 3.2 * hx, y: 2.2 * hy)
+    streak(face, Path { $0.move(to: CGPoint(x: 50, y: 29)); $0.addLine(to: CGPoint(x: 50, y: 38)) }, furDark, 3.2)
+    for side in [-1.0, 1.0] {
+        streak(face, Path {
+            $0.move(to: CGPoint(x: 50 + side * 5, y: 38.5))
+            $0.addQuadCurve(to: CGPoint(x: 50 + side * 17, y: 37), control: CGPoint(x: 50 + side * 10, y: 35.5))
+        }, furCream, 2.4)
+        streak(face, Path {
+            $0.move(to: CGPoint(x: 50 + side * 11.5, y: 45))
+            $0.addQuadCurve(to: CGPoint(x: 50 + side * 21, y: 40), control: CGPoint(x: 50 + side * 17, y: 44))
+        }, furDark, 3)
+        streak(face, Path {
+            $0.move(to: CGPoint(x: 50 + side * 5, y: 50))
+            $0.addQuadCurve(to: CGPoint(x: 50 + side * 18, y: 48), control: CGPoint(x: 50 + side * 12, y: 51))
+        }, furCream, 2.6)
+    }
+    var front = head
+    front.translateBy(x: 3.2 * hx, y: 2.2 * hy)
+    let puff = 0.4 * p.code * sin(t * 9)
+    for side in [-1.0, 1.0] {
+        inked(front, oval(50 + side * 9, 57, 9.5, 7 + puff), furCream, 1.4)
+    }
+    inked(front, oval(50, 54.5, 6.5, 5), furCream, 1.4)
+    front.fill(oval(50, 51.8, 2.8, 2), with: .color(inkBlue))
     if p.mouth > 0.1 {
-        head.fill(oval(72, 55.5, 1.6 + 0.6 * p.mouth, 0.8 + 2 * p.mouth), with: .color(rgb(0x4A1E1E)))
+        front.fill(oval(50, 58, 1.6 + 0.6 * p.mouth, 0.8 + 2 * p.mouth), with: .color(rgb(0x4A1E1E)))
     } else {
-        streak(head, Path { $0.move(to: CGPoint(x: 69, y: 54)); $0.addQuadCurve(to: CGPoint(x: 75, y: 53), control: CGPoint(x: 72, y: 57)) }, inkBlue, 1.2)
+        streak(front, Path {
+            $0.move(to: CGPoint(x: 46.5, y: 56))
+            $0.addQuadCurve(to: CGPoint(x: 50, y: 55.5), control: CGPoint(x: 48, y: 58))
+            $0.addQuadCurve(to: CGPoint(x: 53.5, y: 56), control: CGPoint(x: 52, y: 58))
+        }, inkBlue, 1.1)
     }
-    if p.happy > 0.5 {
-        streak(head, Path { $0.move(to: CGPoint(x: 60.5, y: 44.5)); $0.addQuadCurve(to: CGPoint(x: 66.5, y: 44.5), control: CGPoint(x: 63.5, y: 39)) }, inkBlue, 1.6)
-        head.fill(oval(67, 51, 3, 1.6), with: .color(earPink.opacity(0.8)))
-    } else if p.eyeOpen > 0.2 {
-        let ex = 63.5 + p.lookX, ey = 43 + p.lookY
-        head.fill(oval(ex, ey, 3.3, 3.9 * p.eyeOpen), with: .color(inkBlue))
-        if p.eyeOpen > 0.6 {
-            head.fill(oval(ex + 1.1, ey - 1.4, 1.1, 1.1), with: .color(.white))
-            head.fill(oval(ex - 1, ey + 1.5, 0.5, 0.5), with: .color(.white.opacity(0.7)))
+    for side in [-1.0, 1.0] {
+        let cx = 50 + side * 8.5, cy = 45.0
+        if p.happy > 0.5 {
+            streak(front, Path { $0.move(to: CGPoint(x: cx - 3, y: cy + 1.5)); $0.addQuadCurve(to: CGPoint(x: cx + 3, y: cy + 1.5), control: CGPoint(x: cx, y: cy - 4)) }, inkBlue, 1.6)
+            front.fill(oval(cx + side * 3, cy + 7, 2.6, 1.4), with: .color(earPink.opacity(0.8)))
+        } else if p.eyeOpen > 0.2 {
+            let ex = cx + 0.9 * p.lookX, ey = cy + 0.8 * p.lookY
+            front.fill(oval(ex, ey, 3.1, 3.7 * p.eyeOpen), with: .color(inkBlue))
+            if p.eyeOpen > 0.6 {
+                front.fill(oval(ex + 1.1, ey - 1.3, 1.05, 1.05), with: .color(.white))
+                front.fill(oval(ex - 1, ey + 1.4, 0.5, 0.5), with: .color(.white.opacity(0.7)))
+            }
+        } else {
+            streak(front, Path { $0.move(to: CGPoint(x: cx - 3.2, y: cy)); $0.addQuadCurve(to: CGPoint(x: cx + 3.2, y: cy), control: CGPoint(x: cx, y: cy + 3)) }, inkBlue, 1.4)
         }
-    } else {
-        streak(head, Path { $0.move(to: CGPoint(x: 60, y: 43.5)); $0.addQuadCurve(to: CGPoint(x: 67, y: 43.5), control: CGPoint(x: 63.5, y: 46.5)) }, inkBlue, 1.4)
     }
 
-    let hold = CGAffineTransform(translationX: 69, y: 77 + (1 - p.tablet) * 30).rotated(by: -14 * .pi / 180)
+    let hold = CGAffineTransform(translationX: 50, y: 79 + (1 - p.tablet) * 30).rotated(by: -4 * .pi / 180)
     let tap = p.tap * sin(t * 14)
     if p.tablet > 0.02 {
         var tablet = body
         tablet.opacity = p.tablet
         tablet.concatenate(hold)
-        let frame = Path(roundedRect: CGRect(x: -13, y: -9, width: 26, height: 18), cornerRadius: 3)
+        let frame = Path(roundedRect: CGRect(x: -14, y: -9, width: 28, height: 18), cornerRadius: 3)
         var halo = tablet
         halo.addFilter(.blur(radius: 4))
-        halo.fill(Path(roundedRect: CGRect(x: -15, y: -11, width: 30, height: 22), cornerRadius: 4), with: .color(screenCyan.opacity(0.55 * p.glow)))
+        halo.fill(Path(roundedRect: CGRect(x: -16, y: -11, width: 32, height: 22), cornerRadius: 4), with: .color(screenCyan.opacity(0.55 * p.glow)))
         tablet.fill(frame, with: .linearGradient(Gradient(colors: [rgb(0x2B5A86), rgb(0x16304A)]), startPoint: CGPoint(x: 0, y: -9), endPoint: CGPoint(x: 0, y: 9)))
         tablet.stroke(frame, with: .color(screenCyan.opacity(0.5 + 0.5 * p.glow)), lineWidth: 1.4)
-        streak(tablet, Path { $0.move(to: CGPoint(x: -9, y: -5)); $0.addLine(to: CGPoint(x: -4, y: -5)) }, screenCyan.opacity(0.6), 1.2)
+        streak(tablet, Path { $0.move(to: CGPoint(x: -10, y: -5)); $0.addLine(to: CGPoint(x: -5, y: -5)) }, screenCyan.opacity(0.6), 1.2)
         var chart = Path()
         chart.addLines([CGPoint(x: -9, y: 5), CGPoint(x: -4, y: 0), CGPoint(x: -1, y: 3), CGPoint(x: 4, y: -3), CGPoint(x: 9, y: -6)])
         let c = frac(t / chartCycle)
@@ -1659,13 +1695,13 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     if p.tablet < 0.98 {
         var acorn = body
         acorn.opacity = 1 - p.tablet
-        inked(acorn, oval(61, 77, 4.6, 5.4), rgb(0xB0672E), 1.4)
-        inked(acorn, Path(roundedRect: CGRect(x: 55.6, y: 70, width: 10.8, height: 4.6), cornerRadius: 2.3), rgb(0x6E3C1C), 1.4)
-        streak(acorn, Path { $0.move(to: CGPoint(x: 61, y: 70)); $0.addLine(to: CGPoint(x: 62, y: 67.5)) }, inkBlue, 1.4)
-        acorn.fill(oval(59.4, 77.5, 1, 1.8), with: .color(.white.opacity(0.35)))
+        inked(acorn, oval(50, 79, 4.6, 5.4), rgb(0xB0672E), 1.4)
+        inked(acorn, Path(roundedRect: CGRect(x: 44.6, y: 72, width: 10.8, height: 4.6), cornerRadius: 2.3), rgb(0x6E3C1C), 1.4)
+        streak(acorn, Path { $0.move(to: CGPoint(x: 50, y: 72)); $0.addLine(to: CGPoint(x: 51, y: 69.5)) }, inkBlue, 1.4)
+        acorn.fill(oval(48.4, 79.5, 1, 1.8), with: .color(.white.opacity(0.35)))
     }
-    let rest = [CGPoint(x: 55.5, y: 76), CGPoint(x: 66.5, y: 76)]
-    let held = [CGPoint(x: -12, y: 1 + tap).applying(hold), CGPoint(x: 12, y: -2 - tap).applying(hold)]
+    let rest = [CGPoint(x: 44.5, y: 78), CGPoint(x: 55.5, y: 78)]
+    let held = [CGPoint(x: -14, y: 1 + tap).applying(hold), CGPoint(x: 14, y: 1 - tap).applying(hold)]
     let k = CGFloat(clamp01(p.tablet))
     for (r, h) in zip(rest, held) {
         let x = r.x + (h.x - r.x) * k, y = r.y + (h.y - r.y) * k
@@ -1676,8 +1712,8 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
         let glyphs = ["{ }", "</>", "01", "λ", "( )", ";", "=>"]
         for i in 0..<glyphs.count {
             let q = frac(t * 0.38 + Double(i) / Double(glyphs.count))
-            let x = 50 + (34 + 5 * q + 3 * sin(Double(i) * 2.1 + q * 5)) * p.facing
-            let y = 66 - q * 46
+            let x = 84 + 5 * q + 3 * sin(Double(i) * 2.1 + q * 5)
+            let y = 70 - q * 50
             let a = p.code * sin(q * .pi) * 0.9
             let text = Text(glyphs[i]).font(.system(size: 4.5 + 2.5 * q, weight: .bold, design: .monospaced))
             var glow = scene
@@ -1690,7 +1726,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
     if p.zzz > 0.02 {
         for i in 0..<3 {
             let q = frac(t * 0.3 + Double(i) / 3)
-            let x = 76 + 10 * q + 2 * sin(q * 6)
+            let x = 74 + 10 * q + 2 * sin(q * 6)
             scene.draw(Text("z").font(.system(size: 5 + 6 * q, weight: .heavy, design: .rounded))
                 .foregroundColor(.white.opacity(0.85 * p.zzz * sin(q * .pi))), at: CGPoint(x: x, y: 40 - 26 * q))
         }
@@ -1700,7 +1736,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double) 
         let pop = 0.85 + 0.15 * abs(sin(t * 6))
         var bubble = scene
         bubble.opacity = p.alert
-        bubble.translateBy(x: 50 + 27 * p.facing, y: 21)
+        bubble.translateBy(x: 80, y: 22)
         bubble.rotate(by: .degrees(12 * sin(t * 9)))
         bubble.scaleBy(x: pop, y: pop)
         var halo = bubble

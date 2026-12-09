@@ -102,8 +102,8 @@ The same menu opens from the `⋯` button in the panel header. It also has:
 - **Affichage**: **Panneau** (the default) or **Tamia**, a small round overlay with the chipmunk of
   the logo, animated by what your sessions do: it types on its tablet while a session works, waves
   an orange "!" when one waits for something else, rests when they are idle and falls asleep after
-  10 minutes without activity. When the mouse moves, it looks at it, and turns around when the
-  mouse passes on its left. Two rings circle around it, the 5-hour session (inside) and the week,
+  10 minutes without activity. It faces you; when the mouse moves, it turns its head and its
+  eyes to follow it. Two rings circle around it, the 5-hour session (inside) and the week,
   open at the bottom with their percentage in the gap, followed by S or W. Below it, the sessions
   are listed as in the collapsed panel (the first 3, working ones first). Hover it for the details, click it
   for the menu, drag it to move it.
