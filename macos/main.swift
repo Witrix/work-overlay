@@ -996,8 +996,9 @@ func ownerApp(_ pid: pid_t) -> NSRunningApplication? {
 // ponytail: VS Code gets the window of the session's folder, plus the session's own tab when it runs
 // in the Claude extension; other apps are only brought to front (not the exact tab), per-terminal
 // AppleScript by tty if that matters.
-func focusSession(_ s: SessionRow) {
-    guard let app = ownerApp(s.pid) else { return }
+@discardableResult
+func focusSession(_ s: SessionRow) -> Bool {
+    guard let app = ownerApp(s.pid) else { return false }
     if let bundle = app.bundleURL, let id = app.bundleIdentifier, id.hasPrefix("com.microsoft.VSCode") {
         let config = NSWorkspace.OpenConfiguration()
         NSWorkspace.shared.open([URL(fileURLWithPath: s.cwd)], withApplicationAt: bundle, configuration: config) { _, _ in
@@ -1011,6 +1012,7 @@ func focusSession(_ s: SessionRow) {
     } else {
         app.activate(options: [.activateAllWindows])
     }
+    return true
 }
 
 func quotaLevel(_ pct: Double) -> Int { pct >= 95 ? 95 : pct >= 80 ? 80 : 0 }
@@ -3124,7 +3126,8 @@ struct MascotView: View {
 
     // Reads the sessions at click time, not when the view was last drawn.
     func mascotClick() {
-        if let s = mascotClickTarget(store.sessions) { focusSession(s) } else { (NSApp.delegate as? AppDelegate)?.showMenu() }
+        if let s = mascotClickTarget(store.sessions), focusSession(s) { return }
+        (NSApp.delegate as? AppDelegate)?.showMenu()
     }
 }
 

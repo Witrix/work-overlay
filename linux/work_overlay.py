@@ -395,8 +395,14 @@ def plugins_recap(market_ok, market_out, before, after, failed):
 
 
 def refresh_plugins(cli=None):
-    """-> (ok, recap) after updating the marketplaces, then each user-scope plugin."""
-    cli = cli or claude_cli
+    """-> (ok, recap) after updating the marketplaces, then each user-scope plugin; never raises, as it runs in a thread."""
+    try:
+        return update_plugins_with(cli or claude_cli)
+    except Exception as e:
+        return False, str(e)
+
+
+def update_plugins_with(cli):
     market_ok, market_out = cli(["plugin", "marketplace", "update"])
     before = user_plugins()
     failed = {}
