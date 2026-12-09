@@ -1004,6 +1004,7 @@ def status_label(status):
 
 
 COMPACT_SESSIONS = 3
+DETAILED_SESSIONS = 5
 
 
 # The chipmunk ("Tamia" display), drawn with cairo like the macOS one.
@@ -1209,6 +1210,23 @@ MASCOT_DISK, RING_WIDTH, RING_STEP, RING_GAP = 104, 5, 10, 70
 
 def quota_rgb(p):
     return hex_rgb(0xFF453A) if p >= 90 else hex_rgb(0xFF9F0A) if p >= 70 else hex_rgb(0x34C759)
+
+
+# The weekly gauges are split in fifths (20 % each) by thin dark marks.
+QUOTA_SPLITS, SPLIT_ALPHA, SPLIT_WIDTH = 5, 0.35, 2
+
+
+def splits_quota(q):
+    return q["id"].startswith("seven_day")
+
+
+def draw_bar_splits(widget, cr):
+    w, h = widget.get_allocated_width(), widget.get_allocated_height()
+    cr.set_source_rgba(0, 0, 0, SPLIT_ALPHA)
+    for k in range(1, QUOTA_SPLITS):
+        cr.rectangle(round(w * k / QUOTA_SPLITS) - SPLIT_WIDTH / 2, max(0, (h - 5) / 2), SPLIT_WIDTH, min(h, 5))
+    cr.fill()
+    return False
 
 
 def mascot_side(rings):
@@ -1580,6 +1598,15 @@ def draw_mascot_disk(cr, quotas, pose, t, caffeinated):
             cr.new_path()
             cr.arc(c, c, r, start, start + 2 * math.pi * arc * min(1, q["pct"] / 100))
             stroke(cr, quota_rgb(q["pct"]), RING_WIDTH)
+        if splits_quota(q):
+            cr.set_source_rgba(0, 0, 0, SPLIT_ALPHA)
+            cr.set_line_width(RING_WIDTH)
+            cr.set_line_cap(0)
+            for k in range(1, QUOTA_SPLITS):
+                a = start + 2 * math.pi * arc * k / QUOTA_SPLITS
+                cr.new_path()
+                cr.arc(c, c, r, a - SPLIT_WIDTH / 2 / r, a + SPLIT_WIDTH / 2 / r)
+                cr.stroke()
         cr.select_font_face("sans-serif", 0, 1)
         cr.set_font_size(8.5)
         pct = "–" if q["pct"] < 0 else f"{q['pct']:.0f} %"
@@ -1727,6 +1754,11 @@ window { background-color: transparent; }
 .mascot-card { background-color: rgba(24, 24, 28, 0.88); border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.12);
   padding: 6px; color: #eee; }
 .more { font-size: 11px; color: rgba(255, 255, 255, 0.55); padding: 2px 10px; }
+.cards scrollbar, .cards scrollbar trough { background: none; border: none; box-shadow: none; padding: 0; margin: 0; }
+.cards scrollbar { margin-left: 3px; }
+.cards scrollbar slider { min-width: 3px; min-height: 24px; margin: 0; border: none; border-radius: 2px;
+  background-color: rgba(255, 255, 255, 0.35); }
+.cards scrollbar button { min-width: 0; min-height: 0; padding: 0; border: none; background: none; }
 .pill-on { background: rgba(255, 159, 10, 0.3); color: #ff9f0a; }
 progressbar trough { min-height: 5px; border-radius: 3px; background-color: rgba(255, 255, 255, 0.12); border: none; }
 progressbar progress { min-height: 5px; border-radius: 3px; border: none; }
@@ -2689,6 +2721,8 @@ def run_gui():
                     bar = Gtk.ProgressBar()
                     bar.set_fraction(max(0.0, min(1.0, q["pct"] / 100)))
                     bar.get_style_context().add_class(quota_level(q["pct"]))
+                    if splits_quota(q):
+                        bar.connect_after("draw", draw_bar_splits)
                     box.pack_start(line, False, False, 0)
                     box.pack_start(bar, False, False, 0)
                     self.root.pack_start(box, False, False, 0)
@@ -2714,8 +2748,7 @@ def run_gui():
                     self.root.pack_start(self.loading_row(tr("Chargement des sessions…", "Loading sessions…")), False, False, 0)
                 elif not self.sessions:
                     self.root.pack_start(self.label(tr("Aucune session Claude ouverte", "No Claude session open"), "label", "dim", xalign=0.5), False, False, 0)
-                for s in self.sessions:
-                    self.root.pack_start(self.session_clickable(self.session_card(s, now), s), False, False, 0)
+                self.root.pack_start(self.session_cards(now, 8), False, False, 0)
                 idle = idle_sessions(self.sessions, now)
                 if idle:
                     close = Gtk.Button(label="✕ " + tr(f"Fermer les sessions inactives depuis 1 h ({len(idle)})", f"Close the sessions idle for 1 h ({len(idle)})"))
@@ -2774,8 +2807,7 @@ def run_gui():
                             line.set_tooltip_text(s["title"])
                         card.pack_start(self.session_clickable(line, s), False, False, 0)
                 else:
-                    for s in self.sessions:
-                        card.pack_start(self.session_clickable(self.session_card(s, now), s), False, False, 0)
+                    card.pack_start(self.session_cards(now, 4), False, False, 0)
                     idle = idle_sessions(self.sessions, now)
                     if idle:
                         close = Gtk.Button(label="✕ " + tr(f"Fermer les inactives depuis 1 h ({len(idle)})", f"Close idle for 1 h ({len(idle)})"))
@@ -2850,6 +2882,38 @@ def run_gui():
                 self.press = None
                 self.menu.popup_at_pointer(event)
             return True
+
+        def session_cards(self, now, spacing):
+            """The detailed cards; past DETAILED_SESSIONS, a scrolled window as tall as the first ones, which
+            keeps its scroll position across renders, with a thin scrollbar always shown (the "cards" style)."""
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
+            cards = [self.session_clickable(self.session_card(s, now), s) for s in self.sessions]
+            for c in cards:
+                box.pack_start(c, False, False, 0)
+            if len(cards) <= DETAILED_SESSIONS:
+                return box
+            box.show_all()
+            first = cards[:DETAILED_SESSIONS]
+            height = sum(c.get_preferred_height()[1] for c in first) + spacing * (len(first) - 1)
+            scrolled = Gtk.ScrolledWindow()
+            scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scrolled.set_propagate_natural_width(True)
+            scrolled.set_overlay_scrolling(False)
+            scrolled.get_style_context().add_class("cards")
+            scrolled.set_min_content_height(height)
+            scrolled.set_max_content_height(height)
+            scrolled.add(box)
+            adjustment = scrolled.get_vadjustment()
+            adjustment.connect("value-changed", lambda a: setattr(self, "cards_scroll", a.get_value()))
+            target = getattr(self, "cards_scroll", 0.0)
+
+            def restore(a):
+                if target and a.get_upper() - a.get_page_size() >= target:
+                    a.set_value(target)
+                    a.disconnect(handler)
+
+            handler = adjustment.connect("changed", restore)
+            return scrolled
 
         def session_line(self, s, now):
             status_cls = {"busy": "dot-busy", "idle": "dot-idle"}.get(s["status"], "dot-other")
