@@ -208,11 +208,11 @@ final class Store: ObservableObject {
     @Published var collapsed = UserDefaults.standard.bool(forKey: "collapsed") {
         didSet { UserDefaults.standard.set(collapsed, forKey: "collapsed") }
     }
-    // "panel", "mascot" (the chipmunk, Tamia) or "telula" (the dog).
+    // "panel", "mascot" (the chipmunk, Tamia), "shuby" (the cat) or "telula" (the dog).
     @Published var display = UserDefaults.standard.string(forKey: "display") ?? "panel" {
         didSet { UserDefaults.standard.set(display, forKey: "display") }
     }
-    var mascot: Bool { display == "mascot" || display == "telula" }
+    var mascot: Bool { ["mascot", "shuby", "telula"].contains(display) }
     @Published var weather: WeatherNow?
     // The city Open-Meteo did not find, shown in the tooltip and the menu.
     @Published var weatherMissing: String?
@@ -2147,8 +2147,350 @@ func drawDog(_ body: GraphicsContext, _ p: Pose, _ t: Double) {
     }
 }
 
-// The chipmunk of the logo (or Telula, the dog), seen from the front, drawn in a 100 × 100 box and moved by the clock.
-func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, dog: Bool = false, weather: WeatherNow? = nil) {
+// Shuby, a long-haired tortoiseshell tabby: brown coat with ginger and dark patches, tabby stripes, white chin and bib, green eyes, pink nose, red bow.
+let catFur = rgb(0xBFA07F), catGinger = rgb(0xD39A5C), catDark = rgb(0x5C4C40), catWhite = rgb(0xF3EEE6), catMuzzle = rgb(0xDDD3C6)
+let catEye = rgb(0xC2C483), catNose = rgb(0xD9958C), catInk = rgb(0x2A211C), bowRed = rgb(0xE3261F), bowShade = rgb(0x8E1410)
+let yarnTeal = rgb(0x4FA89A)
+
+// Shuby, the cat of the "Shuby" display, in Tamia's room: sitting up while sessions run, curled up in a ball when it sleeps.
+func drawCat(_ body: GraphicsContext, _ p: Pose, _ t: Double) {
+    let curl = clamp01(p.zzz)
+    if curl < 0.99 {
+        var sitting = body
+        sitting.opacity = 1 - curl
+        sitting.drawLayer { drawSittingCat($0, p, t) }
+    }
+    if curl > 0.01 {
+        var curled = body
+        curled.opacity = curl
+        curled.drawLayer { drawCurledCat($0, p, t) }
+    }
+}
+
+// Shuby sitting up, with a fluffy ringed tail: it plays with a yarn ball in place of the tablet while a session works, and
+// scratches at your screen when one waits on you.
+func drawSittingCat(_ body: GraphicsContext, _ p: Pose, _ t: Double) {
+    let play = clamp01(p.code) * clamp01(p.tablet)
+    var swish = p
+    swish.tailTip += 12 * play * sin(t * 7)
+    swish.tailBase += 4 * play * sin(t * 7 - 0.6)
+    let spine = tailSpine(swish)
+    let tail = tailBand(spine, 1.15)
+    inked(body, tail, catFur, 1.6, ink: catInk)
+    var rings = body
+    rings.clip(to: tail)
+    for s in [0.2, 0.38, 0.56, 0.74, 0.9] {
+        let i = Int(s * Double(spine.count - 1))
+        let a = spine[max(0, i - 1)], b = spine[min(spine.count - 1, i + 1)]
+        let l = max(0.001, hypot(b.x - a.x, b.y - a.y))
+        let nx = -(b.y - a.y) / l * 10, ny = (b.x - a.x) / l * 10
+        streak(rings, Path { $0.move(to: pt(spine[i].x - nx, spine[i].y - ny)); $0.addLine(to: pt(spine[i].x + nx, spine[i].y + ny)) }, catDark, 2.2)
+    }
+
+    let coatShape = furOval(50, 88, 24.5, 23.5, tufts: 18, depth: 0.05)
+    inked(body, coatShape, catFur, 1.8, ink: catInk)
+    var coat = body
+    coat.clip(to: coatShape)
+    coat.fill(oval(35, 97, 10, 12), with: .color(catGinger))
+    coat.fill(oval(66, 84, 8, 9), with: .color(catDark.opacity(0.75)))
+    coat.fill(oval(63, 101, 7, 6), with: .color(catGinger.opacity(0.8)))
+    for side: CGFloat in [-1, 1] {
+        streak(coat, quad(pt(50 + side * 18, 75), pt(50 + side * 23, 85), pt(50 + side * 21, 97)), catDark, 2.2)
+        streak(coat, quad(pt(50 + side * 13, 86), pt(50 + side * 17, 93), pt(50 + side * 15, 103)), catDark.opacity(0.7), 1.6)
+    }
+    coat.fill(furOval(50, 77, 11.5, 8.5, tufts: 10, depth: 0.1), with: .color(catWhite))
+
+    // While it plays, its head and its eyes follow the yarn ball.
+    let ball = yarnSpot(p, t)
+    let gx = max(-1, min(1, Double(ball.x - 50) / 12)), gy = max(-1, min(1, Double(ball.y - 62) / 12))
+    func toward(_ v: Double, _ target: Double) -> Double { v + (target - v) * play }
+    let hx = toward(p.headX, gx), hy = toward(p.headY, gy)
+    let lookX = toward(p.lookX, 1.3 * gx), lookY = toward(p.lookY, 1.3 * gy)
+    var head = rotated(body, toward(p.tilt, 7 * gx), around: pt(50, 66))
+    head.translateBy(x: 1.5 * hx, y: 1.2 * hy)
+    for side: CGFloat in [-1, 1] {
+        var ear = head
+        ear.translateBy(x: 50 + side * 13.5 - 1.2 * hx, y: 33 - 0.8 * hy)
+        ear.rotate(by: .degrees(Double(side) * (16 + (side > 0 ? p.ear : 0))))
+        ear.scaleBy(x: side, y: 1)
+        inked(ear, Path { m in
+            m.move(to: pt(-7.5, 5))
+            m.addQuadCurve(to: pt(0.5, -13), control: pt(-5.5, -5))
+            m.addQuadCurve(to: pt(7.5, 4), control: pt(5.5, -5))
+            m.closeSubpath()
+        }, catFur, 1.6, ink: catInk)
+        ear.fill(Path { m in
+            m.move(to: pt(-4.5, 4))
+            m.addQuadCurve(to: pt(0.3, -8.5), control: pt(-3, -3))
+            m.addQuadCurve(to: pt(4.5, 3.5), control: pt(3.2, -3))
+            m.closeSubpath()
+        }, with: .color(rgb(0xE2A99E)))
+        for dx: CGFloat in [-1.6, 0.4, 2.2] {
+            streak(ear, quad(pt(dx, 4), pt(dx - 0.6, 0), pt(dx * 0.4, -4.5)), catWhite.opacity(0.85), 0.6)
+        }
+    }
+
+    let skull = furOval(50, 49, 22.5, 18.5, tufts: 22, depth: 0.045)
+    inked(head, skull, catFur, 1.8, ink: catInk)
+    var face = head
+    face.clip(to: oval(50, 49, 21.5, 17.5))
+    face.translateBy(x: 3.2 * hx, y: 2.2 * hy)
+    face.fill(oval(43, 38, 8, 9), with: .color(catGinger.opacity(0.9)))
+    face.fill(oval(58.5, 35.5, 7, 6), with: .color(catDark.opacity(0.65)))
+    face.fill(oval(58, 52, 7, 5), with: .color(catGinger.opacity(0.55)))
+    for (x0, x1): (CGFloat, CGFloat) in [(46.5, 47.5), (50, 50), (53.5, 52.5)] {
+        streak(face, Path { $0.move(to: pt(x0, 30.5)); $0.addLine(to: pt(x1, 37)) }, catDark, 1.4)
+    }
+    for side: CGFloat in [-1, 1] {
+        streak(face, quad(pt(50 + side * 14, 47), pt(50 + side * 18, 46.5), pt(50 + side * 21.5, 43.5)), catDark, 1.6)
+        streak(face, quad(pt(50 + side * 15, 51.5), pt(50 + side * 18.5, 51), pt(50 + side * 21.5, 48.5)), catDark, 1.4)
+    }
+
+    var front = head
+    front.translateBy(x: 3.2 * hx, y: 2.2 * hy)
+    front.fill(oval(50, 59, 6.8, 4.2), with: .color(catWhite))
+    for side: CGFloat in [-1, 1] { front.fill(oval(50 + side * 4.2, 55.6, 4.6, 3.6), with: .color(catMuzzle)) }
+    for side: CGFloat in [-1, 1] {
+        for (dy, rise): (CGFloat, CGFloat) in [(-1, -4), (0.6, -1), (2.2, 2)] {
+            streak(front, quad(pt(50 + side * 6, 55 + dy), pt(50 + side * 16, 54 + dy), pt(50 + side * 27, 54 + dy + rise)), .white.opacity(0.8), 0.45)
+        }
+    }
+    let nose = Path { m in
+        m.move(to: pt(47.4, 51))
+        m.addLine(to: pt(52.6, 51))
+        m.addQuadCurve(to: pt(50, 54), control: pt(52.2, 53))
+        m.addQuadCurve(to: pt(47.4, 51), control: pt(47.8, 53))
+        m.closeSubpath()
+    }
+    front.fill(nose, with: .color(catNose))
+    front.stroke(nose, with: .color(catInk), lineWidth: 0.6)
+    streak(front, Path { $0.move(to: pt(50, 54)); $0.addLine(to: pt(50, 55.6)) }, catInk, 0.8)
+    if p.mouth > 0.1 {
+        front.fill(oval(50, 57.6, 1.4 + 0.6 * p.mouth, 0.6 + 1.8 * p.mouth), with: .color(rgb(0x4A1E1E)))
+    } else {
+        streak(front, quad(pt(50, 55.6), pt(48.6, 57.4), pt(47, 56.4)), catInk, 0.8)
+        streak(front, quad(pt(50, 55.6), pt(51.4, 57.4), pt(53, 56.4)), catInk, 0.8)
+    }
+    for side in [-1.0, 1.0] {
+        let cx = 50 + side * 8.5, cy = 45.0
+        if p.happy > 0.5 {
+            streak(front, quad(pt(cx - 3, cy + 1.5), pt(cx, cy - 4), pt(cx + 3, cy + 1.5)), catInk, 1.6)
+            front.fill(oval(cx + side * 3, cy + 7, 2.6, 1.4), with: .color(earPink.opacity(0.7)))
+        } else if p.eyeOpen > 0.2 {
+            let o = p.eyeOpen
+            let eye = oval(cx, cy, 4.2, 4 * o)
+            front.fill(eye, with: .color(catEye))
+            var iris = front
+            iris.clip(to: eye)
+            // When a session waits on you, it looks right at you with big round pupils and bright highlights.
+            let cute = clamp01(p.wave)
+            let ex = cx + 0.9 * lookX * (1 - cute), ey = cy + 0.8 * lookY * (1 - cute)
+            iris.fill(oval(ex, ey, 1.3 + 1.4 * play + 1.9 * cute, 3.4 * o), with: .color(catInk))
+            if o > 0.6 {
+                iris.fill(oval(ex + 1.4, ey - 1.5, 0.9 + 0.4 * cute, 0.9 + 0.4 * cute), with: .color(.white))
+                iris.fill(oval(ex - 1.2, ey + 1.5, 0.55 * cute, 0.55 * cute), with: .color(.white.opacity(0.85)))
+            }
+            front.stroke(eye, with: .color(catInk), lineWidth: 1)
+        } else {
+            streak(front, quad(pt(cx - 3.2, cy), pt(cx, cy + 3), pt(cx + 3.2, cy)), catInk, 1.4)
+        }
+    }
+
+    for side: CGFloat in [-1, 1] {
+        let loop = Path { m in
+            m.move(to: pt(50, 69))
+            m.addCurve(to: pt(50 + side * 7.5, 72.5), control1: pt(50 + side * 4, 63), control2: pt(50 + side * 8.5, 64.5))
+            m.addQuadCurve(to: pt(50, 69), control: pt(50 + side * 4, 71.5))
+            m.closeSubpath()
+        }
+        body.fill(loop, with: .color(bowRed))
+        body.stroke(loop, with: .color(bowShade), lineWidth: 0.6)
+        let ribbon = polygon([pt(50 + side * 0.6, 69.5), pt(50 + side * 4.5, 76.5), pt(50 + side * 2.6, 76), pt(50 + side * 1.6, 77.2)])
+        body.fill(ribbon, with: .color(bowRed))
+        body.stroke(ribbon, with: .color(bowShade), lineWidth: 0.5)
+    }
+    body.fill(oval(50, 69, 1.8, 2), with: .color(bowRed))
+    body.stroke(oval(50, 69, 1.8, 2), with: .color(bowShade), lineWidth: 0.5)
+
+    // While it plays, the yarn ball rolls under its paws, its loose end trailing to the floor.
+    let k = CGFloat(clamp01(p.tablet))
+    if p.tablet > 0.02 {
+        var yarn = body
+        yarn.opacity = p.tablet
+        let c = yarnSpot(p, t)
+        streak(yarn, quad(pt(c.x + 3, c.y + 3), pt((c.x + 40) / 2, c.y + 12), pt(40, 106)), yarnTeal, 1)
+        drawYarn(yarn, c, spin: Double(c.x - 50) / 5.4)
+    }
+    // When a session waits on you, both paws scratch at the glass in turn, leaving faint marks.
+    let w = CGFloat(clamp01(p.wave))
+    if w > 0.02 {
+        for side: CGFloat in [-1, 1] {
+            for j: CGFloat in [-1.7, 0, 1.7] {
+                let x = 50 + side * 12 + j
+                streak(body, Path { $0.move(to: pt(x - 0.8, 60)); $0.addLine(to: pt(x + 0.8, 76)) }, .white.opacity(0.22 * w), 0.6)
+            }
+        }
+    }
+    let hold = heldFrame(p)
+    let rest = [pt(44.5, 78), pt(55.5, 78)], held = [pt(-14, 1).applying(hold), pt(14, 1).applying(hold)]
+    let batting = yarnPlay(t).paws, bat = CGFloat(clamp01(p.code)) * k
+    for (i, side) in [CGFloat(-1), 1].enumerated() {
+        var x = rest[i].x + (held[i].x - rest[i].x) * k, y = rest[i].y + (held[i].y - rest[i].y) * k
+        x += (batting[i].x - x) * bat
+        y += (batting[i].y - y) * bat
+        let s = frac(t * 2.4 + (side > 0 ? 0.5 : 0))
+        if w > 0.02 {
+            let down = s < 0.65
+            let sy: CGFloat = down ? 61 + 14 * CGFloat(s / 0.65) : 75 - 14 * CGFloat((s - 0.65) / 0.35)
+            x += (50 + side * 12 - x) * w
+            y += (sy - y) * w
+            let arm = quad(pt(50 + side * 13, 86), pt(50 + side * 16, 78), pt(x, y))
+            streak(body, arm, catInk, 7.4)
+            streak(body, arm, catFur, 4.6)
+        }
+        let paw = oval(x, y, 3.2 + 0.3 * (1 - k) + 0.6 * w, 4 - (1 - k) + 0.4 * w)
+        inked(body, paw, catFur, 1.4, ink: catInk)
+        if w > 0.02 && s < 0.65 {
+            for j: CGFloat in [-1.4, 0, 1.4] {
+                streak(body, Path { $0.move(to: pt(x + j, y - 3.6)); $0.addLine(to: pt(x + j * 1.2, y - 5.6)) }, .white.opacity(Double(w)), 0.7)
+            }
+        }
+    }
+}
+
+// Shuby asleep, curled up in a ball on the floor: the ringed tail wrapped around the front, the head resting on it, eyes shut.
+func drawCurledCat(_ base: GraphicsContext, _ p: Pose, _ t: Double) {
+    var body = base
+    body.translateBy(x: 0, y: -7)
+    let back = furOval(52, 82, 27, 15, tufts: 20, depth: 0.04)
+    inked(body, back, catFur, 1.8, ink: catInk)
+    var coat = body
+    coat.clip(to: back)
+    coat.fill(oval(62, 75, 11, 6), with: .color(catGinger))
+    coat.fill(oval(72, 85, 7, 6), with: .color(catDark.opacity(0.75)))
+    for x: CGFloat in [48, 56, 64, 72] {
+        streak(coat, quad(pt(x, 66), pt(x + 4, 73), pt(x + 2, 81)), catDark, 2)
+    }
+
+    let tail = Path { m in
+        m.move(to: pt(76, 86))
+        m.addCurve(to: pt(27, 91), control1: pt(75, 99), control2: pt(36, 100))
+        m.addQuadCurve(to: pt(27, 83), control: pt(22, 88))
+    }
+    let sway = CGFloat(sin(t * 0.9))
+    var tip = body
+    tip.translateBy(x: 0, y: 0.6 * sway)
+    tip.stroke(tail, with: .color(catInk), style: StrokeStyle(lineWidth: 8.4, lineCap: .round))
+    tip.stroke(tail, with: .color(catFur), style: StrokeStyle(lineWidth: 5.6, lineCap: .round))
+    tip.stroke(tail, with: .color(catDark), style: StrokeStyle(lineWidth: 5.6, lineCap: .butt, dash: [2.2, 5], dashPhase: 3))
+    for x: CGFloat in [47, 52.5] {
+        inked(body, oval(x, 90, 3.2, 2.4), catFur, 1.3, ink: catInk)
+    }
+
+    var head = rotated(body, -12, around: pt(38, 80))
+    for side: CGFloat in [-1, 1] {
+        var ear = head
+        ear.translateBy(x: 38 + side * 8.5, y: 72)
+        ear.rotate(by: .degrees(Double(side) * 18))
+        ear.scaleBy(x: side * 0.75, y: 0.75)
+        inked(ear, Path { m in
+            m.move(to: pt(-7.5, 5))
+            m.addQuadCurve(to: pt(0.5, -13), control: pt(-5.5, -5))
+            m.addQuadCurve(to: pt(7.5, 4), control: pt(5.5, -5))
+            m.closeSubpath()
+        }, catFur, 1.8, ink: catInk)
+        ear.fill(Path { m in
+            m.move(to: pt(-4.5, 4))
+            m.addQuadCurve(to: pt(0.3, -8.5), control: pt(-3, -3))
+            m.addQuadCurve(to: pt(4.5, 3.5), control: pt(3.2, -3))
+            m.closeSubpath()
+        }, with: .color(rgb(0xE2A99E)))
+    }
+    let skull = furOval(38, 81, 14, 11.5, tufts: 16, depth: 0.05)
+    inked(head, skull, catFur, 1.6, ink: catInk)
+    var face = head
+    face.clip(to: skull)
+    face.fill(oval(33, 74, 6, 6), with: .color(catGinger.opacity(0.9)))
+    face.fill(oval(45, 73.5, 5, 4), with: .color(catDark.opacity(0.6)))
+    for x: CGFloat in [36, 38, 40] {
+        streak(face, Path { $0.move(to: pt(x, 70.5)); $0.addLine(to: pt(x, 74.5)) }, catDark, 1.1)
+    }
+    head.fill(oval(38, 87.5, 4.8, 2.8), with: .color(catWhite))
+    for side: CGFloat in [-1, 1] {
+        head.fill(oval(38 + side * 2.8, 85.4, 3, 2.3), with: .color(catMuzzle))
+        let eye = 38 + side * 5
+        streak(head, quad(pt(eye - 2.4, 79.4), pt(eye, 81.6), pt(eye + 2.4, 79.4)), catInk, 1.2)
+        for dy: CGFloat in [-0.6, 0.8] {
+            streak(head, quad(pt(38 + side * 4, 85.5 + dy), pt(38 + side * 10, 85 + dy), pt(38 + side * 16, 86 + 2 * dy)), .white.opacity(0.75), 0.4)
+        }
+    }
+    head.fill(Path { m in
+        m.move(to: pt(36.4, 83.4))
+        m.addLine(to: pt(39.6, 83.4))
+        m.addQuadCurve(to: pt(38, 85.2), control: pt(39.3, 84.8))
+        m.addQuadCurve(to: pt(36.4, 83.4), control: pt(36.7, 84.8))
+        m.closeSubpath()
+    }, with: .color(catNose))
+    for side: CGFloat in [-1, 1] {
+        let loop = Path { m in
+            m.move(to: pt(50, 88))
+            m.addCurve(to: pt(50 + side * 5, 90.5), control1: pt(50 + side * 2.6, 84), control2: pt(50 + side * 5.6, 85))
+            m.addQuadCurve(to: pt(50, 88), control: pt(50 + side * 2.6, 90))
+            m.closeSubpath()
+        }
+        body.fill(loop, with: .color(bowRed))
+        body.stroke(loop, with: .color(bowShade), lineWidth: 0.5)
+    }
+    body.fill(oval(50, 88, 1.3, 1.4), with: .color(bowRed))
+}
+
+let yarnHalf = 0.9
+
+func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double {
+    let k = clamp01((x - a) / (b - a))
+    return k * k * (3 - 2 * k)
+}
+
+// The cat's game while it works: one paw swipes the yarn ball across the floor, it hops, rolls and slows down, and the
+// other paw rises to meet it and swipes it back, a swipe every yarnHalf s.
+func yarnPlay(_ t: Double) -> (ball: CGPoint, paws: [CGPoint]) {
+    let n = floor(t / yarnHalf), s = t / yarnHalf - n
+    let from: CGFloat = Int(n) % 2 == 0 ? -1 : 1
+    let x = 50 + from * 14 - from * 28 * CGFloat(1 - pow(1 - s, 2.2))
+    let hop = s < 0.6 ? 6 * sin(.pi * s / 0.6) : 2 * sin(.pi * (s - 0.6) / 0.4)
+    let paws = [CGFloat(-1), 1].map { side -> CGPoint in
+        let ext = CGFloat(side == from ? 1 - smooth(0, 0.3, s) : smooth(0.62, 1, s))
+        return pt(50 + side * (9 + 5 * ext), 78 + 3 * ext - 4 * sin(.pi * ext))
+    }
+    return (pt(x, 88 - CGFloat(hop)), paws)
+}
+
+// Where the yarn ball is: in play while a session works, resting between the paws otherwise.
+func yarnSpot(_ p: Pose, _ t: Double) -> CGPoint {
+    let rest = pt(-1, 1).applying(heldFrame(p)), ball = yarnPlay(t).ball
+    let k = CGFloat(clamp01(p.code))
+    return pt(rest.x + (ball.x - rest.x) * k, rest.y + (ball.y - rest.y) * k)
+}
+
+// The cat's yarn ball, batted from paw to paw while it works.
+func drawYarn(_ base: GraphicsContext, _ c: CGPoint, spin: Double = 0) {
+    var ctx = base
+    ctx.translateBy(x: c.x, y: c.y)
+    ctx.rotate(by: .radians(spin))
+    ctx.translateBy(x: -50, y: -79)
+    let ball = oval(50, 79, 5.4, 5.4)
+    inked(ctx, ball, yarnTeal, 1.4, ink: catInk)
+    var strands = ctx
+    strands.clip(to: ball)
+    for (a, b): (CGPoint, CGPoint) in [(pt(45, 76), pt(54, 84)), (pt(44, 80), pt(53, 74)), (pt(47, 85), pt(55, 77))] {
+        streak(strands, quad(a, pt((a.x + b.x) / 2 + 2, (a.y + b.y) / 2 - 2), b), rgb(0x2E6E64), 0.8)
+    }
+    streak(ctx, Path { $0.move(to: pt(54.5, 81)); $0.addCurve(to: pt(60, 86), control1: pt(58, 81), control2: pt(56, 86)) }, yarnTeal, 1)
+    ctx.fill(oval(48, 77, 1.2, 1.6), with: .color(.white.opacity(0.3)))
+}
+
+// The chipmunk of the logo (or Telula, the dog, or Shuby, the cat), seen from the front, drawn in a 100 × 100 box and moved by the clock.
+func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, dog: Bool = false, cat: Bool = false, weather: WeatherNow? = nil) {
     var ctx = base
     ctx.scaleBy(x: size.width / 100, y: size.height / 100)
     let disk = Path(ellipseIn: CGRect(x: 0, y: 0, width: 100, height: 100))
@@ -2204,12 +2546,15 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
     }
 
     var body = scene
-    body.translateBy(x: 50, y: 100 + p.bob)
-    body.scaleBy(x: 1 + p.squash, y: 1 - p.squash)
+    let still = cat ? 1 - CGFloat(p.wave) : 1
+    body.translateBy(x: 50, y: 100 + p.bob * still)
+    body.scaleBy(x: 1 + p.squash * still, y: 1 - p.squash * still)
     body.translateBy(x: -50, y: -100)
 
     if dog {
         drawDog(body, p, t)
+    } else if cat {
+        drawCat(body, p, t)
     } else {
         let spine = tailSpine(p)
         inked(body, tailBand(spine, 1), furOrange, 2)
@@ -2288,7 +2633,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
 
     let hold = heldFrame(p)
     let tap = dog ? 0 : p.tap * sin(t * 14)
-    if p.tablet > 0.02 && !dog {
+    if p.tablet > 0.02 && !dog && !cat {
         var tablet = body
         tablet.opacity = p.tablet
         tablet.concatenate(hold)
@@ -2327,7 +2672,7 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
         for (x, y): (CGFloat, CGFloat) in [(-9, -1.6), (-9, 1.6), (9, -1.6), (9, 1.6)] { shape.addPath(oval(x, y, 2.4, 2.4)) }
         bone.stroke(shape, with: .color(dogInk), lineWidth: 2.4)
         bone.fill(shape, with: .color(boneCream))
-    } else if p.tablet < 0.98 {
+    } else if p.tablet < 0.98 && !cat {
         var acorn = body
         acorn.opacity = (1 - p.tablet) * (1 - p.wave)
         inked(acorn, oval(50, 79, 4.6, 5.4), rgb(0xB0672E), 1.4)
@@ -2342,18 +2687,19 @@ func drawMascot(_ base: GraphicsContext, size: CGSize, pose p: Pose, t: Double, 
     let shoulder = CGPoint(x: 66, y: 80)
     let swing = (25 + 16 * sin(t * 9)) * .pi / 180
     let raised = CGPoint(x: shoulder.x + 23 * sin(swing), y: shoulder.y - 23 * cos(swing))
-    for (i, (r, h)) in zip(rest, held).enumerated() {
+    let pawFill = dog ? dogTan : furOrange, pawInk = dog ? dogInk : inkBlue
+    for (i, (r, h)) in zip(rest, held).enumerated() where !cat {
         var x = r.x + (h.x - r.x) * k, y = r.y + (h.y - r.y) * k
         if i == 1 && p.wave > 0.02 {
             let w = CGFloat(p.wave)
             x += (raised.x - x) * w
             y += (raised.y - y) * w
             let arm = Path { $0.move(to: CGPoint(x: 60, y: 82)); $0.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: x + 2, y: 80)) }
-            streak(body, arm, dog ? dogInk : inkBlue, dog ? 8.6 : 7.4)
-            streak(body, arm, dog ? dogTan : furOrange, dog ? 5.8 : 4.6)
+            streak(body, arm, pawInk, dog ? 8.6 : 7.4)
+            streak(body, arm, pawFill, dog ? 5.8 : 4.6)
         }
         let grow: CGFloat = dog ? 1.3 : 1
-        inked(body, oval(x, y, (3.2 + 0.3 * (1 - k)) * grow, (4 - 1 * (1 - k)) * grow), dog ? dogTan : furOrange, 1.4, ink: dog ? dogInk : inkBlue)
+        inked(body, oval(x, y, (3.2 + 0.3 * (1 - k)) * grow, (4 - 1 * (1 - k)) * grow), pawFill, 1.4, ink: pawInk)
         if dog {
             for dx: CGFloat in [-1.4, 1.4] {
                 streak(body, Path { $0.move(to: pt(x + dx, y + 1.6)); $0.addLine(to: pt(x + dx, y + 4.2)) }, dogInk.opacity(0.7), 0.8)
@@ -2576,7 +2922,7 @@ struct MascotView: View {
                         if let f = (NSApp.delegate as? AppDelegate)?.panel?.frame {
                             blend.follow(NSEvent.mouseLocation, from: CGPoint(x: f.midX, y: f.maxY - 4 - side / 2), t: t, pose: &pose)
                         }
-                        drawMascot(ctx, size: size, pose: pose, t: t, dog: store.display == "telula",
+                        drawMascot(ctx, size: size, pose: pose, t: t, dog: store.display == "telula", cat: store.display == "shuby",
                                    weather: UserDefaults.standard.string(forKey: "weatherCity") == nil ? nil : store.weather)
                     }
                 }
@@ -2635,7 +2981,7 @@ struct MascotView: View {
     }
 
     func mascotTooltip(mood: Mood, quotas: [QuotaRow]) -> String {
-        var lines = [(store.display == "telula" ? "Telula" : t("Tamia", "Chipmunk")) + t(" : ", ": ") + moodLabel(mood)]
+        var lines = [(["telula": "Telula", "shuby": "Shuby"][store.display] ?? t("Tamia", "Chipmunk")) + t(" : ", ": ") + moodLabel(mood)]
         if let missing = store.weatherMissing {
             lines.append(t("Météo : ville introuvable (", "Weather: city not found (") + missing + ")")
         }
@@ -2748,7 +3094,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clickThroughItem.state = panel.ignoresMouseEvents ? .on : .off
         menu.addItem(withTitle: t("Réduire / déplier", "Collapse / expand"), action: #selector(toggleCollapsed), keyEquivalent: "")
         let display = NSMenu()
-        for (tag, (title, code)) in [(t("Panneau", "Panel"), "panel"), (t("Tamia", "Chipmunk"), "mascot"), ("Telula", "telula")].enumerated() {
+        for (tag, (title, code)) in [(t("Panneau", "Panel"), "panel"), (t("Tamia", "Chipmunk"), "mascot"), ("Shuby", "shuby"), ("Telula", "telula")].enumerated() {
             let item = display.addItem(withTitle: title, action: #selector(pickDisplay(_:)), keyEquivalent: "")
             item.tag = tag
             item.state = (store.mascot ? store.display : "panel") == code ? .on : .off
@@ -2843,7 +3189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func pickDisplay(_ sender: NSMenuItem) {
-        store.display = ["panel", "mascot", "telula"][sender.tag]
+        store.display = ["panel", "mascot", "shuby", "telula"][sender.tag]
         nextWeather = .distantPast
         buildMenu()
         relayout()
@@ -2855,8 +3201,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
         let alert = NSAlert()
         alert.messageText = t("Météo", "Weather")
-        alert.informativeText = t("La ville dont Tamia et Telula montrent la météo (via Open-Meteo). Laissez vide pour ne pas l'afficher.",
-                                  "The city whose weather Tamia and Telula show (from Open-Meteo). Leave it empty not to show it.")
+        alert.informativeText = t("La ville dont Tamia, Shuby et Telula montrent la météo (via Open-Meteo). Laissez vide pour ne pas l'afficher.",
+                                  "The city whose weather Tamia, Shuby and Telula show (from Open-Meteo). Leave it empty not to show it.")
         alert.accessoryView = field
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: t("Annuler", "Cancel"))

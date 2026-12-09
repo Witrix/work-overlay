@@ -99,7 +99,7 @@ that pane opens).
 
 The same menu opens from the `⋯` button in the panel header. It also has:
 
-- **Affichage**: **Panneau** (the default), **Tamia** or **Telula**. Tamia is a small round overlay with the chipmunk of
+- **Affichage**: **Panneau** (the default), **Tamia**, **Shuby** or **Telula**. Tamia is a small round overlay with the chipmunk of
   the logo, animated by what your sessions do: it types on its tablet while a session works, puts it
   down and waves at you under an orange "!", the disk's edge pulsing orange, when one waits on you (even if another one works), rests when they are idle and falls asleep after
   10 minutes without activity. It faces you; when the mouse moves, it turns its head and its
@@ -108,13 +108,18 @@ The same menu opens from the `⋯` button in the panel header. It also has:
   right corner keeps the display awake, like the panel's button (orange while it does). Below it, the sessions
   are listed as in the panel: the first 3 when it is collapsed, all of them with their details when
   it is expanded. The chevron under the list toggles between the two, like the panel's. Hover the chipmunk for the details, click it
-  for the menu, drag it to move it. **Telula** is the same overlay with a black tricolour miniature American shepherd in
+  for the menu, drag it to move it. **Shuby** is exactly the same overlay, in the same dark room, with a long-haired
+  tortoiseshell tabby cat in place of the chipmunk: green eyes, white chin and bib, a red bow and a fluffy ringed tail.
+  Instead of the tablet, it plays with a yarn ball while a session works: it swipes it across the floor with one paw,
+  the ball hops and rolls, its loose end trailing, and the other paw swipes it back; its head follows the ball, its
+  pupils widen and its tail swishes. When a session waits on you, it scratches at your screen with both paws in turn,
+  claws out. When it sleeps, it curls up in a ball on the floor, its tail wrapped around it. **Telula** is the same overlay with a black tricolour miniature American shepherd in
   place of the chipmunk, in front of the sea: tongue out while it pants and a wagging tail. Instead of the tablet, it
   passes a tennis ball from one paw to the other while a session works, following it with its head, and it hugs a
   bone when it sleeps. The sky shows the weather of the city set with **Météo…** in the **Affichage** menu (sun, clouds,
   fog, rain, snow or storm, and the night there), read from [Open-Meteo](https://open-meteo.com) every 2 hours; only
-  the city name is sent. Without a city, the sky stays sunny. Tamia keeps its dark room, with the clouds, rain, snow,
-  fog or storm of that city passing in front of it.
+  the city name is sent. Without a city, the sky stays sunny. Tamia and Shuby keep their dark room, with the clouds, rain, snow,
+  fog or storm of that city passing in front of them.
 - **Nouvelle session…**, also the **Nouvelle session** button under the quotas: opens Claude Code in a folder you
   pick, with an optional prompt, an optional Linear issue and an optional branch, like **Lancer un
   skill** below but without a skill.
@@ -328,7 +333,7 @@ The token is read from `~/.claude/.credentials.json`.
   `GDK_BACKEND=x11 python3 linux/work_overlay.py`.
 
 Right-click the panel to collapse it, refresh quotas or quit. **Affichage** in that menu switches to
-**Tamia**, the chipmunk described above, or **Telula**, the dog: click it for the menu, drag it to move it (X11). It needs
+**Tamia**, the chipmunk described above, **Shuby**, the cat, or **Telula**, the dog: click it for the menu, drag it to move it (X11). It needs
 `python3-gi-cairo` on Debian / Ubuntu or `python-cairo` on Arch; without it the entry is greyed out.
 Tick **Lancer au démarrage** in that menu to start the overlay when you log in: it writes `~/.config/autostart/work-overlay.desktop`,
 which runs this script with the same Python; untick it to remove the file. The menu also has **Derniers

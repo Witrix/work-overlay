@@ -1319,6 +1319,10 @@ EAR_PINK, SCREEN_CYAN, WHITE, ORANGE = hex_rgb(0xEFA77A), hex_rgb(0x45D4FF), (1.
 DOG_BLACK, DOG_RIM, DOG_SHEEN, DOG_WHITE = hex_rgb(0x23242A), hex_rgb(0x666C80), hex_rgb(0x454955), hex_rgb(0xF4F1EA)
 DOG_TAN, DOG_EYE, DOG_INK, TONGUE, BONE = hex_rgb(0xC47A3A), hex_rgb(0xA45A2A), hex_rgb(0x111216), hex_rgb(0xEC7F93), hex_rgb(0xF3E6CC)
 DOG_EDGE = hex_rgb(0x0C0D10)
+# Shuby, a long-haired tortoiseshell tabby: brown coat with ginger and dark patches, tabby stripes, white chin and bib, green eyes, pink nose, red bow.
+CAT_FUR, CAT_GINGER, CAT_DARK, CAT_WHITE, CAT_MUZZLE = hex_rgb(0xBFA07F), hex_rgb(0xD39A5C), hex_rgb(0x5C4C40), hex_rgb(0xF3EEE6), hex_rgb(0xDDD3C6)
+CAT_EYE, CAT_NOSE, CAT_INK, BOW_RED, BOW_SHADE = hex_rgb(0xC2C483), hex_rgb(0xD9958C), hex_rgb(0x2A211C), hex_rgb(0xE3261F), hex_rgb(0x8E1410)
+YARN_TEAL = hex_rgb(0x4FA89A)
 MASCOT_DISK, RING_WIDTH, RING_STEP, RING_GAP = 104, 5, 10, 70
 # Room around the outer ring, for the weekday marker; the coffee cup badge in the top left corner toggles the screen kept on.
 RING_MARGIN, CUP_INSET, CUP_RADIUS = 6, 18, 10
@@ -1512,8 +1516,8 @@ def trimmed(points, part):
     return out
 
 
-def draw_mascot(cr, size, p, t, dog=False, weather=None):
-    """The chipmunk of the logo (or Telula, the dog), seen from the front, drawn in a 100 × 100 box and moved by the clock."""
+def draw_mascot(cr, size, p, t, dog=False, weather=None, cat=False):
+    """The chipmunk of the logo (or Telula, the dog, or Shuby, the cat), seen from the front, drawn in a 100 × 100 box and moved by the clock."""
     import cairo
 
     with Saved(cr):
@@ -1573,14 +1577,18 @@ def draw_mascot(cr, size, p, t, dog=False, weather=None):
             draw_weather(cr, kind, weather["wind"], p["night"], t, 0.0 if kind == "clear" else 0.55)
 
         with Saved(cr):
-            cr.translate(50, 100 + p["bob"])
-            cr.scale(1 + p["squash"], 1 - p["squash"])
+            still = 1 - p["wave"] if cat else 1
+            cr.translate(50, 100 + p["bob"] * still)
+            cr.scale(1 + p["squash"] * still, 1 - p["squash"] * still)
             cr.translate(-50, -100)
             if dog:
                 draw_dog(cr, p, t)
+            elif cat:
+                draw_cat(cr, p, t)
             else:
                 draw_chipmunk(cr, p, t)
-            draw_held(cr, p, t, dog)
+            if not cat:
+                draw_held(cr, p, t, dog)
 
         if p["code"] > 0.02 and not dog:
             for i, glyph in enumerate(["{ }", "</>", "01", "λ", "( )", ";", "=>"]):
@@ -2035,6 +2043,389 @@ def draw_dog(cr, p, t):
                     stroke(cr, DOG_RIM, 1.4)
 
 
+def quad_to(cr, control, end):
+    """Continues the path with a quadratic curve, as cairo only draws cubic ones."""
+    x0, y0 = cr.get_current_point()
+    cr.curve_to(x0 + 2 / 3 * (control[0] - x0), y0 + 2 / 3 * (control[1] - y0),
+                end[0] + 2 / 3 * (control[0] - end[0]), end[1] + 2 / 3 * (control[1] - end[1]), *end)
+
+
+def draw_cat(cr, p, t):
+    """Shuby, the cat of the "Shuby" display, in Tamia's room: sitting up while sessions run, curled up in a ball when it sleeps."""
+    curl = clamp01(p["zzz"])
+    if curl < 0.99:
+        with Faded(cr, 1 - curl):
+            draw_sitting_cat(cr, p, t)
+    if curl > 0.01:
+        with Faded(cr, curl):
+            draw_curled_cat(cr, p, t)
+
+
+def draw_sitting_cat(cr, p, t):
+    """Shuby sitting up, with a fluffy ringed tail: it plays with a yarn ball in place of the tablet while a session works,
+    and scratches at your screen when one waits on you."""
+    play = clamp01(p["code"]) * clamp01(p["tablet"])
+    swish = {**p, "tail_tip": p["tail_tip"] + 12 * play * math.sin(t * 7), "tail_base": p["tail_base"] + 4 * play * math.sin(t * 7 - 0.6)}
+    spine = tail_spine(swish)
+    tail = tail_band(spine, 1.15)
+    poly(cr, tail, close=True)
+    inked(cr, CAT_FUR, 1.6, CAT_INK)
+    with Saved(cr):
+        poly(cr, tail, close=True)
+        cr.clip()
+        last = len(spine) - 1
+        for s in (0.2, 0.38, 0.56, 0.74, 0.9):
+            i = int(s * last)
+            a, b = spine[max(0, i - 1)], spine[min(last, i + 1)]
+            length = max(0.001, math.hypot(b[0] - a[0], b[1] - a[1]))
+            nx, ny = -(b[1] - a[1]) / length * 10, (b[0] - a[0]) / length * 10
+            x, y = spine[i]
+            poly(cr, [(x - nx, y - ny), (x + nx, y + ny)])
+            stroke(cr, CAT_DARK, 2.2)
+
+    fur_oval(cr, 50, 88, 24.5, 23.5, 18, 0.05)
+    inked(cr, CAT_FUR, 1.8, CAT_INK)
+    with Saved(cr):
+        fur_oval(cr, 50, 88, 24.5, 23.5, 18, 0.05)
+        cr.clip()
+        for (x, y, rx, ry), color, alpha in (((35, 97, 10, 12), CAT_GINGER, 1), ((66, 84, 8, 9), CAT_DARK, 0.75), ((63, 101, 7, 6), CAT_GINGER, 0.8)):
+            oval(cr, x, y, rx, ry)
+            fill(cr, color, alpha)
+        for side in (-1, 1):
+            curve(cr, (50 + side * 18, 75), (50 + side * 23, 85), (50 + side * 21, 97))
+            stroke(cr, CAT_DARK, 2.2)
+            curve(cr, (50 + side * 13, 86), (50 + side * 17, 93), (50 + side * 15, 103))
+            stroke(cr, CAT_DARK, 1.6, 0.7)
+        fur_oval(cr, 50, 77, 11.5, 8.5, 10, 0.1)
+        fill(cr, CAT_WHITE)
+
+    # While it plays, its head and its eyes follow the yarn ball.
+    bx, by = yarn_spot(p, t)
+    gx, gy = max(-1.0, min(1.0, (bx - 50) / 12)), max(-1.0, min(1.0, (by - 62) / 12))
+
+    def toward(value, target):
+        return value + (target - value) * play
+
+    hx, hy = toward(p["head_x"], gx), toward(p["head_y"], gy)
+    look_x, look_y = toward(p["look_x"], 1.3 * gx), toward(p["look_y"], 1.3 * gy)
+    with Saved(cr):
+        cr.translate(50, 66)
+        cr.rotate(math.radians(toward(p["tilt"], 7 * gx)))
+        cr.translate(-50, -66)
+        cr.translate(1.5 * hx, 1.2 * hy)
+        for side in (-1, 1):
+            with Saved(cr):
+                cr.translate(50 + side * 13.5 - 1.2 * hx, 33 - 0.8 * hy)
+                cr.rotate(math.radians(side * (16 + (p["ear"] if side > 0 else 0))))
+                cr.scale(side, 1)
+                cr.new_path()
+                cr.move_to(-7.5, 5)
+                quad_to(cr, (-5.5, -5), (0.5, -13))
+                quad_to(cr, (5.5, -5), (7.5, 4))
+                cr.close_path()
+                inked(cr, CAT_FUR, 1.6, CAT_INK)
+                cr.new_path()
+                cr.move_to(-4.5, 4)
+                quad_to(cr, (-3, -3), (0.3, -8.5))
+                quad_to(cr, (3.2, -3), (4.5, 3.5))
+                cr.close_path()
+                fill(cr, hex_rgb(0xE2A99E))
+                for dx in (-1.6, 0.4, 2.2):
+                    curve(cr, (dx, 4), (dx - 0.6, 0), (dx * 0.4, -4.5))
+                    stroke(cr, CAT_WHITE, 0.6, 0.85)
+
+        fur_oval(cr, 50, 49, 22.5, 18.5, 22, 0.045)
+        inked(cr, CAT_FUR, 1.8, CAT_INK)
+        with Saved(cr):
+            oval(cr, 50, 49, 21.5, 17.5)
+            cr.clip()
+            cr.translate(3.2 * hx, 2.2 * hy)
+            for (x, y, rx, ry), color, alpha in (((43, 38, 8, 9), CAT_GINGER, 0.9), ((58.5, 35.5, 7, 6), CAT_DARK, 0.65), ((58, 52, 7, 5), CAT_GINGER, 0.55)):
+                oval(cr, x, y, rx, ry)
+                fill(cr, color, alpha)
+            for x0, x1 in ((46.5, 47.5), (50, 50), (53.5, 52.5)):
+                poly(cr, [(x0, 30.5), (x1, 37)])
+                stroke(cr, CAT_DARK, 1.4)
+            for side in (-1, 1):
+                curve(cr, (50 + side * 14, 47), (50 + side * 18, 46.5), (50 + side * 21.5, 43.5))
+                stroke(cr, CAT_DARK, 1.6)
+                curve(cr, (50 + side * 15, 51.5), (50 + side * 18.5, 51), (50 + side * 21.5, 48.5))
+                stroke(cr, CAT_DARK, 1.4)
+
+        with Saved(cr):
+            cr.translate(3.2 * hx, 2.2 * hy)
+            oval(cr, 50, 59, 6.8, 4.2)
+            fill(cr, CAT_WHITE)
+            for side in (-1, 1):
+                oval(cr, 50 + side * 4.2, 55.6, 4.6, 3.6)
+                fill(cr, CAT_MUZZLE)
+            for side in (-1, 1):
+                for dy, rise in ((-1, -4), (0.6, -1), (2.2, 2)):
+                    curve(cr, (50 + side * 6, 55 + dy), (50 + side * 16, 54 + dy), (50 + side * 27, 54 + dy + rise))
+                    stroke(cr, WHITE, 0.45, 0.8)
+            cr.new_path()
+            cr.move_to(47.4, 51)
+            cr.line_to(52.6, 51)
+            quad_to(cr, (52.2, 53), (50, 54))
+            quad_to(cr, (47.8, 53), (47.4, 51))
+            cr.close_path()
+            cr.set_source_rgba(*CAT_NOSE, 1)
+            cr.fill_preserve()
+            stroke(cr, CAT_INK, 0.6)
+            poly(cr, [(50, 54), (50, 55.6)])
+            stroke(cr, CAT_INK, 0.8)
+            if p["mouth"] > 0.1:
+                oval(cr, 50, 57.6, 1.4 + 0.6 * p["mouth"], 0.6 + 1.8 * p["mouth"])
+                fill(cr, hex_rgb(0x4A1E1E))
+            else:
+                for side in (-1, 1):
+                    curve(cr, (50, 55.6), (50 + side * 1.4, 57.4), (50 + side * 3, 56.4))
+                    stroke(cr, CAT_INK, 0.8)
+            for side in (-1, 1):
+                cx, cy = 50 + side * 8.5, 45.0
+                if p["happy"] > 0.5:
+                    curve(cr, (cx - 3, cy + 1.5), (cx, cy - 4), (cx + 3, cy + 1.5))
+                    stroke(cr, CAT_INK, 1.6)
+                    oval(cr, cx + side * 3, cy + 7, 2.6, 1.4)
+                    fill(cr, EAR_PINK, 0.7)
+                elif p["eye_open"] > 0.2:
+                    o = p["eye_open"]
+                    oval(cr, cx, cy, 4.2, 4 * o)
+                    fill(cr, CAT_EYE)
+                    with Saved(cr):
+                        oval(cr, cx, cy, 4.2, 4 * o)
+                        cr.clip()
+                        # When a session waits on you, it looks right at you with big round pupils and bright highlights.
+                        cute = clamp01(p["wave"])
+                        ex, ey = cx + 0.9 * look_x * (1 - cute), cy + 0.8 * look_y * (1 - cute)
+                        oval(cr, ex, ey, 1.3 + 1.4 * play + 1.9 * cute, 3.4 * o)
+                        fill(cr, CAT_INK)
+                        if o > 0.6:
+                            oval(cr, ex + 1.4, ey - 1.5, 0.9 + 0.4 * cute, 0.9 + 0.4 * cute)
+                            fill(cr, WHITE)
+                            oval(cr, ex - 1.2, ey + 1.5, 0.55 * cute, 0.55 * cute)
+                            fill(cr, WHITE, 0.85)
+                    oval(cr, cx, cy, 4.2, 4 * o)
+                    stroke(cr, CAT_INK, 1)
+                else:
+                    curve(cr, (cx - 3.2, cy), (cx, cy + 3), (cx + 3.2, cy))
+                    stroke(cr, CAT_INK, 1.4)
+
+    for side in (-1, 1):
+        cr.new_path()
+        cr.move_to(50, 69)
+        cr.curve_to(50 + side * 4, 63, 50 + side * 8.5, 64.5, 50 + side * 7.5, 72.5)
+        quad_to(cr, (50 + side * 4, 71.5), (50, 69))
+        cr.close_path()
+        cr.set_source_rgba(*BOW_RED, 1)
+        cr.fill_preserve()
+        stroke(cr, BOW_SHADE, 0.6)
+        poly(cr, [(50 + side * 0.6, 69.5), (50 + side * 4.5, 76.5), (50 + side * 2.6, 76), (50 + side * 1.6, 77.2)], close=True)
+        cr.set_source_rgba(*BOW_RED, 1)
+        cr.fill_preserve()
+        stroke(cr, BOW_SHADE, 0.5)
+    oval(cr, 50, 69, 1.8, 2)
+    cr.set_source_rgba(*BOW_RED, 1)
+    cr.fill_preserve()
+    stroke(cr, BOW_SHADE, 0.5)
+
+    # While it plays, the yarn ball rolls under its paws, its loose end trailing to the floor.
+    k = clamp01(p["tablet"])
+    if p["tablet"] > 0.02:
+        with Faded(cr, p["tablet"]):
+            cx, cy = yarn_spot(p, t)
+            curve(cr, (cx + 3, cy + 3), ((cx + 40) / 2, cy + 12), (40, 106))
+            stroke(cr, YARN_TEAL, 1)
+            draw_yarn(cr, cx, cy, (cx - 50) / 5.4)
+    # When a session waits on you, both paws scratch at the glass in turn, leaving faint marks.
+    w = clamp01(p["wave"])
+    if w > 0.02:
+        for side in (-1, 1):
+            for j in (-1.7, 0, 1.7):
+                x = 50 + side * 12 + j
+                poly(cr, [(x - 0.8, 60), (x + 0.8, 76)])
+                stroke(cr, WHITE, 0.6, 0.22 * w)
+    hold = held_frame(p)
+    held = [hold.transform_point(-14, 1), hold.transform_point(14, 1)]
+    batting, bat = yarn_play(t)[1], clamp01(p["code"]) * k
+    for i, side in enumerate((-1, 1)):
+        rx, ry = (44.5, 78) if side < 0 else (55.5, 78)
+        x, y = rx + (held[i][0] - rx) * k, ry + (held[i][1] - ry) * k
+        x, y = x + (batting[i][0] - x) * bat, y + (batting[i][1] - y) * bat
+        s = frac(t * 2.4 + (0.5 if side > 0 else 0))
+        if w > 0.02:
+            sy = 61 + 14 * s / 0.65 if s < 0.65 else 75 - 14 * (s - 0.65) / 0.35
+            x, y = x + (50 + side * 12 - x) * w, y + (sy - y) * w
+            for color, width in ((CAT_INK, 7.4), (CAT_FUR, 4.6)):
+                curve(cr, (50 + side * 13, 86), (50 + side * 16, 78), (x, y))
+                stroke(cr, color, width)
+        oval(cr, x, y, 3.2 + 0.3 * (1 - k) + 0.6 * w, 4 - (1 - k) + 0.4 * w)
+        inked(cr, CAT_FUR, 1.4, CAT_INK)
+        if w > 0.02 and s < 0.65:
+            for j in (-1.4, 0, 1.4):
+                poly(cr, [(x + j, y - 3.6), (x + j * 1.2, y - 5.6)])
+                stroke(cr, WHITE, 0.7, w)
+
+
+def cat_ear(cr):
+    """One of the cat's ears, in its own frame."""
+    cr.new_path()
+    cr.move_to(-7.5, 5)
+    quad_to(cr, (-5.5, -5), (0.5, -13))
+    quad_to(cr, (5.5, -5), (7.5, 4))
+    cr.close_path()
+    inked(cr, CAT_FUR, 1.8, CAT_INK)
+    cr.new_path()
+    cr.move_to(-4.5, 4)
+    quad_to(cr, (-3, -3), (0.3, -8.5))
+    quad_to(cr, (3.2, -3), (4.5, 3.5))
+    cr.close_path()
+    fill(cr, hex_rgb(0xE2A99E))
+
+
+def draw_curled_cat(cr, p, t):
+    """Shuby asleep, curled up in a ball on the floor: the ringed tail wrapped around the front, the head resting on it, eyes shut."""
+    with Saved(cr):
+        cr.translate(0, -7)
+        fur_oval(cr, 52, 82, 27, 15, 20, 0.04)
+        inked(cr, CAT_FUR, 1.8, CAT_INK)
+        with Saved(cr):
+            fur_oval(cr, 52, 82, 27, 15, 20, 0.04)
+            cr.clip()
+            oval(cr, 62, 75, 11, 6)
+            fill(cr, CAT_GINGER)
+            oval(cr, 72, 85, 7, 6)
+            fill(cr, CAT_DARK, 0.75)
+            for x in (48, 56, 64, 72):
+                curve(cr, (x, 66), (x + 4, 73), (x + 2, 81))
+                stroke(cr, CAT_DARK, 2)
+
+        def tail():
+            cr.new_path()
+            cr.move_to(76, 86)
+            cr.curve_to(75, 99, 36, 100, 27, 91)
+            quad_to(cr, (22, 88), (27, 83))
+
+        with Saved(cr):
+            cr.translate(0, 0.6 * math.sin(t * 0.9))
+            tail()
+            stroke(cr, CAT_INK, 8.4)
+            tail()
+            stroke(cr, CAT_FUR, 5.6)
+            tail()
+            cr.set_dash([2.2, 5], 3)
+            cr.set_line_cap(0)
+            cr.set_source_rgba(*CAT_DARK, 1)
+            cr.set_line_width(5.6)
+            cr.stroke()
+        for x in (47, 52.5):
+            oval(cr, x, 90, 3.2, 2.4)
+            inked(cr, CAT_FUR, 1.3, CAT_INK)
+
+        with Saved(cr):
+            cr.translate(38, 80)
+            cr.rotate(math.radians(-12))
+            cr.translate(-38, -80)
+            for side in (-1, 1):
+                with Saved(cr):
+                    cr.translate(38 + side * 8.5, 72)
+                    cr.rotate(math.radians(side * 18))
+                    cr.scale(side * 0.75, 0.75)
+                    cat_ear(cr)
+            fur_oval(cr, 38, 81, 14, 11.5, 16, 0.05)
+            inked(cr, CAT_FUR, 1.6, CAT_INK)
+            with Saved(cr):
+                fur_oval(cr, 38, 81, 14, 11.5, 16, 0.05)
+                cr.clip()
+                oval(cr, 33, 74, 6, 6)
+                fill(cr, CAT_GINGER, 0.9)
+                oval(cr, 45, 73.5, 5, 4)
+                fill(cr, CAT_DARK, 0.6)
+                for x in (36, 38, 40):
+                    poly(cr, [(x, 70.5), (x, 74.5)])
+                    stroke(cr, CAT_DARK, 1.1)
+            oval(cr, 38, 87.5, 4.8, 2.8)
+            fill(cr, CAT_WHITE)
+            for side in (-1, 1):
+                oval(cr, 38 + side * 2.8, 85.4, 3, 2.3)
+                fill(cr, CAT_MUZZLE)
+                eye = 38 + side * 5
+                curve(cr, (eye - 2.4, 79.4), (eye, 81.6), (eye + 2.4, 79.4))
+                stroke(cr, CAT_INK, 1.2)
+                for dy in (-0.6, 0.8):
+                    curve(cr, (38 + side * 4, 85.5 + dy), (38 + side * 10, 85 + dy), (38 + side * 16, 86 + 2 * dy))
+                    stroke(cr, WHITE, 0.4, 0.75)
+            cr.new_path()
+            cr.move_to(36.4, 83.4)
+            cr.line_to(39.6, 83.4)
+            quad_to(cr, (39.3, 84.8), (38, 85.2))
+            quad_to(cr, (36.7, 84.8), (36.4, 83.4))
+            cr.close_path()
+            fill(cr, CAT_NOSE)
+        for side in (-1, 1):
+            cr.new_path()
+            cr.move_to(50, 88)
+            cr.curve_to(50 + side * 2.6, 84, 50 + side * 5.6, 85, 50 + side * 5, 90.5)
+            quad_to(cr, (50 + side * 2.6, 90), (50, 88))
+            cr.close_path()
+            cr.set_source_rgba(*BOW_RED, 1)
+            cr.fill_preserve()
+            stroke(cr, BOW_SHADE, 0.5)
+        oval(cr, 50, 88, 1.3, 1.4)
+        fill(cr, BOW_RED)
+
+
+YARN_HALF = 0.9
+
+
+def smooth(a, b, x):
+    k = clamp01((x - a) / (b - a))
+    return k * k * (3 - 2 * k)
+
+
+def yarn_play(t):
+    """The cat's game while it works: one paw swipes the yarn ball across the floor, it hops, rolls and slows down, and
+    the other paw rises to meet it and swipes it back, a swipe every YARN_HALF s. Returns the ball and the two paws."""
+    n, s = divmod(t / YARN_HALF, 1)
+    start = -1 if int(n) % 2 == 0 else 1
+    x = 50 + start * 14 - start * 28 * (1 - (1 - s) ** 2.2)
+    hop = 6 * math.sin(math.pi * s / 0.6) if s < 0.6 else 2 * math.sin(math.pi * (s - 0.6) / 0.4)
+    paws = []
+    for side in (-1, 1):
+        ext = 1 - smooth(0, 0.3, s) if side == start else smooth(0.62, 1, s)
+        paws.append((50 + side * (9 + 5 * ext), 78 + 3 * ext - 4 * math.sin(math.pi * ext)))
+    return (x, 88 - hop), paws
+
+
+def yarn_spot(p, t):
+    """Where the yarn ball is: in play while a session works, resting between the paws otherwise."""
+    rest, ball = held_frame(p).transform_point(-1, 1), yarn_play(t)[0]
+    k = clamp01(p["code"])
+    return rest[0] + (ball[0] - rest[0]) * k, rest[1] + (ball[1] - rest[1]) * k
+
+
+def draw_yarn(cr, x=50, y=79, spin=0.0):
+    """The cat's yarn ball, batted from paw to paw while it works."""
+    with Saved(cr):
+        cr.translate(x, y)
+        cr.rotate(spin)
+        cr.translate(-50, -79)
+        oval(cr, 50, 79, 5.4, 5.4)
+        inked(cr, YARN_TEAL, 1.4, CAT_INK)
+        with Saved(cr):
+            oval(cr, 50, 79, 5.4, 5.4)
+            cr.clip()
+            for a, b in (((45, 76), (54, 84)), ((44, 80), (53, 74)), ((47, 85), (55, 77))):
+                curve(cr, a, ((a[0] + b[0]) / 2 + 2, (a[1] + b[1]) / 2 - 2), b)
+                stroke(cr, hex_rgb(0x2E6E64), 0.8)
+        cr.new_path()
+        cr.move_to(54.5, 81)
+        cr.curve_to(58, 81, 56, 86, 60, 86)
+        stroke(cr, YARN_TEAL, 1)
+        oval(cr, 48, 77, 1.2, 1.6)
+        fill(cr, WHITE, 0.3)
+
+
 def held_frame(p):
     """Where the paws hold the tablet (or the dog's ball): it slides down out of view as p["tablet"] goes to 0."""
     import cairo
@@ -2137,17 +2528,18 @@ def draw_held(cr, p, t, dog):
     # While waiting on us, the right paw rises beside the head and waves.
     swing = math.radians(25 + 16 * math.sin(t * 9))
     raised = (66 + 23 * math.sin(swing), 80 - 23 * math.cos(swing))
+    paw_fill, paw_ink = (DOG_TAN, DOG_INK) if dog else (FUR_ORANGE, INK_BLUE)
     paws = zip([(44.5, 78), (55.5, 78)], [hold.transform_point(-14, 1 + tap), hold.transform_point(14, 1 - tap)])
     for i, ((rx, ry), held) in enumerate(paws):
         x, y = rx + (held[0] - rx) * k, ry + (held[1] - ry) * k
         if i == 1 and p["wave"] > 0.02:
             x, y = x + (raised[0] - x) * p["wave"], y + (raised[1] - y) * p["wave"]
-            for color, width in ((DOG_INK if dog else INK_BLUE, 8.6 if dog else 7.4), (DOG_TAN if dog else FUR_ORANGE, 5.8 if dog else 4.6)):
+            for color, width in ((paw_ink, 8.6 if dog else 7.4), (paw_fill, 5.8 if dog else 4.6)):
                 curve(cr, (60, 82), (x + 2, 80), (x, y))
                 stroke(cr, color, width)
         grow = 1.3 if dog else 1.0
         oval(cr, x, y, (3.2 + 0.3 * (1 - k)) * grow, (4 - (1 - k)) * grow)
-        inked(cr, DOG_TAN if dog else FUR_ORANGE, 1.4, DOG_INK if dog else INK_BLUE)
+        inked(cr, paw_fill, 1.4, paw_ink)
         if dog:
             for dx in (-1.4, 1.4):
                 poly(cr, [(x + dx, y + 1.6), (x + dx, y + 4.2)])
@@ -2172,8 +2564,8 @@ def draw_cup(cr, x, y, on=True):
     stroke(cr, color, 1.2, alpha)
 
 
-def draw_mascot_disk(cr, quotas, pose, t, caffeinated, dog=False, weather=None):
-    """The whole round overlay: the dark disk, the quota rings with their percentage and the chipmunk (or the dog)."""
+def draw_mascot_disk(cr, quotas, pose, t, caffeinated, dog=False, weather=None, cat=False):
+    """The whole round overlay: the dark disk, the quota rings with their percentage and the chipmunk (or the dog, or the cat)."""
     side = mascot_side(len(quotas))
     c = side / 2
     oval(cr, c, c, c, c)
@@ -2215,7 +2607,7 @@ def draw_mascot_disk(cr, quotas, pose, t, caffeinated, dog=False, weather=None):
         cr.show_text(pct)
     with Saved(cr):
         cr.translate(c - MASCOT_DISK / 2, c - MASCOT_DISK / 2)
-        draw_mascot(cr, MASCOT_DISK, pose, t, dog, weather)
+        draw_mascot(cr, MASCOT_DISK, pose, t, dog, weather, cat)
     oval(cr, *cup_badge(side), CUP_RADIUS, CUP_RADIUS)
     fill(cr, (0, 0, 0), 0.7)
     draw_cup(cr, *cup_badge(side), caffeinated)
@@ -2296,10 +2688,10 @@ def dump():
     if cairo:
         cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 200, 200))
         rings = [{"id": "five_hour", "label": "", "pct": 42, "resets_at": None}, {"id": "seven_day", "label": "", "pct": 63, "resets_at": None}]
-        for dog in (False, True):
+        for dog, cat in ((False, False), (True, False), (False, True)):
             for mood in ("working", "alert", "idle", "sleeping"):
                 for weather in [None] + [{"kind": k, "day": d, "wind": 30} for k in WEATHER_KINDS for d in (True, False)]:
-                    draw_mascot_disk(cr, rings, mascot_pose(mood, 7.02), 7.02, False, dog, weather)
+                    draw_mascot_disk(cr, rings, mascot_pose(mood, 7.02), 7.02, False, dog, weather, cat)
     assert [weather_kind(c) for c in (0, 2, 3, 45, 53, 81, 73, 86, 95, 42)] == [
         "clear", "partly", "cloudy", "fog", "rain", "rain", "snow", "snow", "storm", "cloudy"]
     assert order_folders(["/a", "/b", "/c"], "/", "/b") == ["/", "/a", "/b", "/c"]
@@ -2576,7 +2968,7 @@ def run_gui():
                 item.connect("activate", lambda _i, code=code: GLib.idle_add(self.pick_language, code))
                 languages.append(item)
             displays = Gtk.Menu()
-            for label, display in ((tr("Panneau", "Panel"), "panel"), (tr("Tamia", "Chipmunk"), "mascot"), ("Telula", "telula")):
+            for label, display in ((tr("Panneau", "Panel"), "panel"), (tr("Tamia", "Chipmunk"), "mascot"), ("Shuby", "shuby"), ("Telula", "telula")):
                 item = Gtk.CheckMenuItem(label=label)
                 item.set_draw_as_radio(True)
                 item.set_active(display == self.display())
@@ -2689,9 +3081,9 @@ def run_gui():
                 self.fill_routines(routines_menu)
 
         def display(self):
-            """"panel", "mascot" (the chipmunk, Tamia) or "telula" (the dog); both round ones need cairo."""
+            """"panel", "mascot" (the chipmunk, Tamia), "shuby" (the cat) or "telula" (the dog); the round ones need cairo."""
             chosen = self.config.get("display")
-            return chosen if chosen in ("mascot", "telula") and has_pycairo() else "panel"
+            return chosen if chosen in ("mascot", "shuby", "telula") and has_pycairo() else "panel"
 
         def mascot(self):
             return self.display() != "panel"
@@ -3330,8 +3722,8 @@ def run_gui():
             box = dialog.get_content_area()
             box.set_spacing(8)
             box.set_border_width(12)
-            text = Gtk.Label(label=tr("La ville dont Tamia et Telula montrent la météo (via Open-Meteo).\nLaissez vide pour ne pas l'afficher.",
-                                      "The city whose weather Tamia and Telula show (from Open-Meteo).\nLeave it empty not to show it."), xalign=0)
+            text = Gtk.Label(label=tr("La ville dont Tamia, Shuby et Telula montrent la météo (via Open-Meteo).\nLaissez vide pour ne pas l'afficher.",
+                                      "The city whose weather Tamia, Shuby and Telula show (from Open-Meteo).\nLeave it empty not to show it."), xalign=0)
             box.add(text)
             entry = Gtk.Entry()
             entry.set_text(weather_city(self.config))
@@ -3587,11 +3979,12 @@ def run_gui():
             if window and pointer:
                 _, mx, my, _ = window.get_device_position(pointer)
                 self.blend.follow(mx - side / 2, my - side / 2, t, pose)
-            draw_mascot_disk(cr, quotas, pose, t, self.awake_cookie is not None, self.display() == "telula", self.weather if weather_city(self.config) else None)
+            draw_mascot_disk(cr, quotas, pose, t, self.awake_cookie is not None, self.display() == "telula",
+                             self.weather if weather_city(self.config) else None, self.display() == "shuby")
             return False
 
         def mascot_tooltip(self, now):
-            name = "Telula" if self.display() == "telula" else tr("Tamia", "Chipmunk")
+            name = {"telula": "Telula", "shuby": "Shuby"}.get(self.display()) or tr("Tamia", "Chipmunk")
             lines = [name + tr(" : ", ": ") + mood_label(mascot_mood(self.sessions, now))]
             if self.weather_missing:
                 lines.append(tr("Météo : ville introuvable (", "Weather: city not found (") + self.weather_missing + ")")
