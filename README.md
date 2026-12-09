@@ -104,8 +104,9 @@ The same menu opens from the `⋯` button in the panel header. It also has:
   an orange "!" when one waits for something else, rests when they are idle and falls asleep after
   10 minutes without activity. It faces you; when the mouse moves, it turns its head and its
   eyes to follow it. Two rings circle around it, the 5-hour session (inside) and the week,
-  open at the bottom with their percentage in the gap, followed by S or W. Below it, the sessions
-  are listed as in the collapsed panel (the first 3, working ones first). Hover it for the details, click it
+  open at the bottom with their percentage in the gap, preceded by S or W. Below it, the sessions
+  are listed as in the panel: the first 3 when it is collapsed, all of them with their details when
+  it is expanded. The chevron under the list toggles between the two, like the panel's. Hover the chipmunk for the details, click it
   for the menu, drag it to move it.
 - **Nouvelle session…**, also the **Nouvelle session** button under the quotas: opens Claude Code in a folder you
   pick, with an optional prompt, an optional Linear issue and an optional branch, like **Lancer un
@@ -292,11 +293,11 @@ Python 3 + GTK 3.
 
 ```sh
 # Debian / Ubuntu
-sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 gir1.2-ayatanaappindicator3-0.1
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 gir1.2-ayatanaappindicator3-0.1
 # Fedora
 sudo dnf install python3-gobject gtk3 gtk-layer-shell libayatana-appindicator-gtk3
 # Arch
-sudo pacman -S python-gobject gtk3 gtk-layer-shell libayatana-appindicator
+sudo pacman -S python-gobject python-cairo gtk3 gtk-layer-shell libayatana-appindicator
 
 python3 linux/work_overlay.py
 ```
@@ -314,8 +315,10 @@ The token is read from `~/.claude/.credentials.json`.
   keep it on top with Alt+Space → "Always on Top", or run it under XWayland with
   `GDK_BACKEND=x11 python3 linux/work_overlay.py`.
 
-Right-click the panel to collapse it, refresh quotas or quit. Tick **Lancer au démarrage** in that
-menu to start the overlay when you log in: it writes `~/.config/autostart/work-overlay.desktop`,
+Right-click the panel to collapse it, refresh quotas or quit. **Affichage** in that menu switches to
+**Tamia**, the chipmunk described above: click it for the menu, drag it to move it (X11). It needs
+`python3-gi-cairo` on Debian / Ubuntu or `python-cairo` on Arch; without it the entry is greyed out.
+Tick **Lancer au démarrage** in that menu to start the overlay when you log in: it writes `~/.config/autostart/work-overlay.desktop`,
 which runs this script with the same Python; untick it to remove the file. The menu also has **Derniers
 artifacts**, **Lancer un skill**, **Nouvelle session…** (also the button under the quotas), **Dossier par défaut** and
 **Ouvrir les sessions dans**, which work as on macOS (see above), with these differences:

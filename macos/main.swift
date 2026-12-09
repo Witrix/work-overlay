@@ -1073,6 +1073,12 @@ struct LoadingRow: View {
     }
 }
 
+// The weekly gauges are split in fifths (20 % each) by thin dark marks.
+let quotaSplits = 5
+let splitOpacity = 0.35
+let splitWidth: CGFloat = 2
+func splitsQuota(_ q: QuotaRow) -> Bool { q.id.hasPrefix("seven_day") }
+
 struct QuotaBar: View {
     let q: QuotaRow
     let now: Date
@@ -1094,6 +1100,13 @@ struct QuotaBar: View {
                     Capsule().fill(Color.white.opacity(0.12))
                     if q.pct >= 0 {
                         Capsule().fill(quotaColor(q.pct)).frame(width: g.size.width * min(1, q.pct / 100))
+                    }
+                    if splitsQuota(q) {
+                        ForEach(1..<quotaSplits, id: \.self) { k in
+                            Rectangle().fill(Color.black.opacity(splitOpacity))
+                                .frame(width: splitWidth)
+                                .offset(x: g.size.width * CGFloat(k) / CGFloat(quotaSplits) - splitWidth / 2)
+                        }
                     }
                 }
             }
@@ -1217,6 +1230,56 @@ struct SessionView: View {
 }
 
 let compactSessions = 3
+let detailedSessions = 5
+
+// The detailed cards: past detailedSessions, a scroll view as tall as the first ones, with a thin
+// scroller of its own (the system one is too wide on the cards). Sizes are read with onGeometryChange:
+// preferences set inside a ScrollView do not reach outside it.
+struct SessionCards: View {
+    let sessions: [SessionRow]
+    let now: Date
+    let spacing: CGFloat
+    let onStop: (SessionRow) -> Void
+    @State private var heights: [String: CGFloat] = [:]
+    @State private var content: CGRect = .zero
+    var body: some View {
+        if sessions.count <= detailedSessions {
+            cards
+        } else {
+            let first = sessions.prefix(detailedSessions).map { heights[$0.id] ?? 80 }
+            let visible = first.reduce(0, +) + spacing * CGFloat(first.count - 1)
+            ScrollView(.vertical) {
+                cards.onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("cards")) }) { content = $0 }
+            }
+            .scrollIndicators(.never)
+            .coordinateSpace(name: "cards")
+            .frame(height: visible)
+            .overlay(alignment: .topTrailing) {
+                if content.height > visible {
+                    let thumb = max(24, visible * visible / content.height)
+                    let progress = min(1, max(0, -content.minY / (content.height - visible)))
+                    Capsule().fill(Color.white.opacity(0.35))
+                        .frame(width: 3, height: thumb)
+                        .offset(x: 3, y: progress * (visible - thumb))
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    var cards: some View {
+        VStack(spacing: spacing) {
+            ForEach(sessions) { s in
+                SessionView(s: s, now: now, onStop: onStop)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { h in
+                        guard heights[s.id] != h else { return }
+                        heights[s.id] = h
+                        (NSApp.delegate as? AppDelegate)?.relayout()
+                    }
+            }
+        }
+    }
+}
 
 struct SessionLine: View {
     let s: SessionRow
@@ -1304,7 +1367,7 @@ struct OverlayView: View {
                     Text(t("Aucune session Claude ouverte", "No Claude session open")).font(.system(size: 11)).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                 }
-                ForEach(store.sessions) { SessionView(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
+                SessionCards(sessions: store.sessions, now: store.now, spacing: 8, onStop: { store.stopSession?($0) })
                 let idle = idleSessions(store.sessions, now: store.now)
                 if !idle.isEmpty {
                     Button { store.stopIdle?(idle) } label: {
@@ -1838,11 +1901,21 @@ struct MascotView: View {
                             .frame(width: 2 * r, height: 2 * r)
                             .animation(.easeInOut(duration: 0.6), value: q.pct)
                     }
+                    if splitsQuota(q) {
+                        ForEach(1..<quotaSplits, id: \.self) { k in
+                            let a = ringArc * Double(k) / Double(quotaSplits)
+                            let h = Double(splitWidth / 2) / (2 * Double.pi * Double(r))
+                            Circle().trim(from: a - h, to: a + h)
+                                .stroke(Color.black.opacity(splitOpacity), style: StrokeStyle(lineWidth: ringWidth, lineCap: .butt))
+                                .rotationEffect(.degrees(90 + ringGap / 2))
+                                .frame(width: 2 * r, height: 2 * r)
+                        }
+                    }
                     HStack(spacing: 0) {
+                        Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
+                            .frame(width: 11, alignment: .leading)
                         Text(q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %").foregroundStyle(q.pct < 0 ? Color.secondary : quotaColor(q.pct))
                             .frame(width: 25, alignment: .trailing)
-                        Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
-                            .frame(width: 11, alignment: .trailing)
                     }
                     .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
                     .fixedSize()
@@ -1871,14 +1944,45 @@ struct MascotView: View {
             .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
             if !store.sessions.isEmpty {
                 VStack(spacing: 4) {
-                    ForEach(store.sessions.prefix(compactSessions)) { SessionLine(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
-                    if store.sessions.count > compactSessions {
-                        let more = store.sessions.count - compactSessions
-                        Text("+ \(more) session\(more > 1 ? "s" : "")").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    if store.collapsed {
+                        ForEach(store.sessions.prefix(compactSessions)) { SessionLine(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
+                    } else {
+                        SessionCards(sessions: store.sessions, now: store.now, spacing: 4, onStop: { store.stopSession?($0) })
+                        let idle = idleSessions(store.sessions, now: store.now)
+                        if !idle.isEmpty {
+                            Button { store.stopIdle?(idle) } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "xmark.circle").font(.system(size: 11))
+                                    Text(t("Fermer les inactives depuis 1 h (\(idle.count))", "Close idle for 1 h (\(idle.count))"))
+                                        .font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .frame(maxWidth: .infinity)
+                                .background(Capsule().fill(Color.white.opacity(0.08)))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help(idle.map { "\($0.project) — \(fmtAge($0.updated, store.now))" }.joined(separator: "\n"))
+                        }
                     }
+                    Button { (NSApp.delegate as? AppDelegate)?.toggleCollapsed() } label: {
+                        HStack(spacing: 4) {
+                            if store.collapsed, store.sessions.count > compactSessions {
+                                let more = store.sessions.count - compactSessions
+                                Text("+ \(more) session\(more > 1 ? "s" : "")").font(.system(size: 11, weight: .medium))
+                            }
+                            Image(systemName: store.collapsed ? "chevron.down" : "chevron.up").font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10).padding(.vertical, 2)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(store.collapsed ? t("Déplier", "Expand") : t("Réduire", "Collapse"))
                 }
                 .padding(6)
-                .frame(width: 280)
+                .frame(width: store.collapsed ? 280 : 340)
                 .background(VisualEffect())
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12)))
