@@ -1839,10 +1839,10 @@ struct MascotView: View {
                             .animation(.easeInOut(duration: 0.6), value: q.pct)
                     }
                     HStack(spacing: 0) {
+                        Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
+                            .frame(width: 11, alignment: .leading)
                         Text(q.pct < 0 ? "–" : "\(Int(q.pct.rounded())) %").foregroundStyle(q.pct < 0 ? Color.secondary : quotaColor(q.pct))
                             .frame(width: 25, alignment: .trailing)
-                        Text(quotaLetter(q)).foregroundStyle(Color.white.opacity(0.55))
-                            .frame(width: 11, alignment: .trailing)
                     }
                     .font(.system(size: 8.5, weight: .bold, design: .rounded)).monospacedDigit()
                     .fixedSize()
@@ -1871,14 +1871,45 @@ struct MascotView: View {
             .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
             if !store.sessions.isEmpty {
                 VStack(spacing: 4) {
-                    ForEach(store.sessions.prefix(compactSessions)) { SessionLine(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
-                    if store.sessions.count > compactSessions {
-                        let more = store.sessions.count - compactSessions
-                        Text("+ \(more) session\(more > 1 ? "s" : "")").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    if store.collapsed {
+                        ForEach(store.sessions.prefix(compactSessions)) { SessionLine(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
+                    } else {
+                        ForEach(store.sessions) { SessionView(s: $0, now: store.now, onStop: { store.stopSession?($0) }) }
+                        let idle = idleSessions(store.sessions, now: store.now)
+                        if !idle.isEmpty {
+                            Button { store.stopIdle?(idle) } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "xmark.circle").font(.system(size: 11))
+                                    Text(t("Fermer les inactives depuis 1 h (\(idle.count))", "Close idle for 1 h (\(idle.count))"))
+                                        .font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .frame(maxWidth: .infinity)
+                                .background(Capsule().fill(Color.white.opacity(0.08)))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help(idle.map { "\($0.project) — \(fmtAge($0.updated, store.now))" }.joined(separator: "\n"))
+                        }
                     }
+                    Button { (NSApp.delegate as? AppDelegate)?.toggleCollapsed() } label: {
+                        HStack(spacing: 4) {
+                            if store.collapsed, store.sessions.count > compactSessions {
+                                let more = store.sessions.count - compactSessions
+                                Text("+ \(more) session\(more > 1 ? "s" : "")").font(.system(size: 11, weight: .medium))
+                            }
+                            Image(systemName: store.collapsed ? "chevron.down" : "chevron.up").font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10).padding(.vertical, 2)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(store.collapsed ? t("Déplier", "Expand") : t("Réduire", "Collapse"))
                 }
                 .padding(6)
-                .frame(width: 280)
+                .frame(width: store.collapsed ? 280 : 340)
                 .background(VisualEffect())
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12)))

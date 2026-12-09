@@ -3,6 +3,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -1005,6 +1006,599 @@ def status_label(status):
 COMPACT_SESSIONS = 3
 
 
+# The chipmunk ("Tamia" display), drawn with cairo like the macOS one.
+
+HAS_GI_CAIRO = None
+
+
+def has_pycairo():
+    """The chipmunk is drawn with cairo, which GTK hands to Python only with python3-gi-cairo."""
+    global HAS_GI_CAIRO
+    if HAS_GI_CAIRO is None:
+        try:
+            import gi
+
+            gi.require_foreign("cairo")
+            HAS_GI_CAIRO = True
+        except ImportError:
+            HAS_GI_CAIRO = False
+    return HAS_GI_CAIRO
+
+
+def mascot_mood(sessions, now):
+    """Working when a session is busy, alert when one waits on something else, asleep after 10 min of calm."""
+    if any(s["status"] == "busy" for s in sessions):
+        return "working"
+    if any(s["status"] != "idle" for s in sessions):
+        return "alert"
+    if any(now - s["updated"] < 600 for s in sessions):
+        return "idle"
+    return "sleeping"
+
+
+def mood_label(mood):
+    return {"working": tr("travaille", "working"), "alert": tr("attend quelque chose", "waiting for something"),
+            "idle": tr("au repos", "resting"), "sleeping": tr("dort", "asleep")}[mood]
+
+
+def quota_letter(q):
+    if q["id"] == "five_hour":
+        return "S"
+    if q["id"] == "seven_day":
+        return "W"
+    if q["id"] == "seven_day_oauth_apps":
+        return "A"
+    name = q["id"][len("seven_day_"):] if q["id"].startswith("seven_day_") else q["label"]
+    return name[:1].upper() or "?"
+
+
+def frac(x):
+    return x - math.floor(x)
+
+
+def clamp01(x):
+    return min(1.0, max(0.0, x))
+
+
+def blink(t, every=3.7):
+    p = t % every
+    return abs(p - 0.08) / 0.08 if p < 0.16 else 1.0
+
+
+# Everything that moves, as numbers, so that two moods can blend into each other.
+# head_x / head_y turn the face (-1 … 1), look_x / look_y move the pupils.
+POSE_KEYS = ("bob", "squash", "tail_base", "tail_tip", "tilt", "head_x", "head_y", "eye_open", "look_x", "look_y",
+             "happy", "mouth", "ear", "tablet", "glow", "tap", "code", "night", "alert", "zzz")
+CHART_CYCLE = 2.4
+
+
+def base_pose():
+    p = dict.fromkeys(POSE_KEYS, 0.0)
+    p.update(eye_open=1.0, tablet=1.0, glow=0.25)
+    return p
+
+
+def mix_poses(a, b, k):
+    return {key: a[key] + (b[key] - a[key]) * k for key in POSE_KEYS}
+
+
+def mascot_pose(mood, t):
+    p = base_pose()
+    if mood == "working":
+        beat = abs(math.sin(t * 5))
+        c = frac(t / CHART_CYCLE)
+        p.update(bob=-beat * 1.6, squash=(1 - beat) * 0.03, tail_base=4 * math.sin(t * 1.3), tail_tip=8 * math.sin(t * 1.3 - 0.8),
+                 tilt=2 * math.sin(t * 2.5), head_y=0.7, eye_open=blink(t, 4.3), look_y=1.2,
+                 happy=clamp01((c - 0.7) / 0.04) * clamp01((1 - c) / 0.04), tap=1.4, glow=0.65 + 0.35 * math.sin(t * 4), code=1.0)
+    elif mood == "alert":
+        hop = frac(t / 1.3)
+        air = math.sin(hop / 0.35 * math.pi) if hop < 0.35 else 0.0
+        p.update(bob=-air * 6, squash=0.07 * math.sin((hop - 0.35) / 0.12 * math.pi) if 0.35 <= hop < 0.47 else -air * 0.04,
+                 tail_base=9 * math.sin(t * 5.5), tail_tip=17 * math.sin(t * 5.5 - 1), tilt=5 * math.sin(t * 4), head_y=-0.5,
+                 eye_open=blink(t), look_y=-1.0, ear=8 * math.sin(t * 14), mouth=0.6, glow=0.35, alert=1.0)
+    elif mood == "idle":
+        breathe = math.sin(t * 2.4)
+        p.update(bob=breathe * 0.7, squash=breathe * 0.012, tail_base=5 * math.sin(t * 1.1), tail_tip=10 * math.sin(t * 1.1 - 0.8),
+                 head_x=0.7 * math.sin(t * 0.45), look_x=1.1 * math.sin(t * 0.45), tilt=3 * math.sin(t * 0.45 + 0.3), eye_open=blink(t))
+        twitch = frac(t / 5.3)
+        if twitch < 0.12:
+            p["ear"] = 14 * math.sin(twitch / 0.12 * math.pi * 2)
+        yawn = frac(t / 13)
+        if yawn < 0.16:
+            k = math.sin(yawn / 0.16 * math.pi)
+            p["mouth"] = k
+            p["eye_open"] = min(p["eye_open"], 1 - 0.85 * k)
+            p["head_y"] -= 0.5 * k
+    else:
+        breathe = math.sin(t * 1.3)
+        p.update(bob=1 + breathe * 0.8, squash=-breathe * 0.025, tail_base=-4 + 2 * math.sin(t * 0.9),
+                 tail_tip=-8 + 4 * math.sin(t * 0.9 - 0.6), tilt=10 + 1.5 * breathe, head_y=0.6, eye_open=0.0,
+                 tablet=0.0, glow=0.0, night=1.0, zzz=1.0)
+    return p
+
+
+class MoodBlend:
+    """Keeps the pose of the previous mood for a short cross-fade, and turns the head to the mouse."""
+
+    def __init__(self):
+        self.mood = None
+        self.start = base_pose()
+        self.last = base_pose()
+        self.since = -100.0
+        self.mouse = (0.0, 0.0)
+        self.moved_at = -100.0
+        self.last_t = 0.0
+        self.attention = self.gaze_x = self.gaze_y = 0.0
+
+    def pose(self, mood, t):
+        if self.mood != mood:
+            if self.mood is not None:
+                self.start, self.since = self.last, t
+            self.mood = mood
+        k = clamp01((t - self.since) / 0.8)
+        target = mascot_pose(mood, t)
+        self.last = target if k >= 1 else mix_poses(self.start, target, k * k * (3 - 2 * k))
+        return self.last
+
+    def follow(self, dx, dy, t, p):
+        """(dx, dy): the mouse from the centre of the face, y down. While it moves, and for 4 s after, the head follows it."""
+        if math.hypot(dx - self.mouse[0], dy - self.mouse[1]) > 1:
+            self.mouse = (dx, dy)
+            self.moved_at = t
+        dt = min(0.1, max(0.0, t - self.last_t))
+        self.last_t = t
+        d = max(1.0, math.hypot(dx, dy))
+        reach = min(1.0, d / 90)
+        self.attention += ((1.0 if t - self.moved_at < 4 and p["night"] < 0.5 else 0.0) - self.attention) * min(1, dt * 3)
+        self.gaze_x += (dx / d * reach - self.gaze_x) * min(1, dt * 8)
+        self.gaze_y += (dy / d * reach - self.gaze_y) * min(1, dt * 8)
+        a = self.attention
+        p["head_x"] += (self.gaze_x - p["head_x"]) * a
+        p["head_y"] += (self.gaze_y - p["head_y"]) * a
+        p["look_x"] += (1.3 * self.gaze_x - p["look_x"]) * a
+        p["look_y"] += (1.3 * self.gaze_y - p["look_y"]) * a
+        p["tilt"] += (5 * self.gaze_x - p["tilt"]) * a
+
+
+def bezier(a, b, c, d, u):
+    v = 1 - u
+    return (v ** 3 * a[0] + 3 * v * v * u * b[0] + 3 * v * u * u * c[0] + u ** 3 * d[0],
+            v ** 3 * a[1] + 3 * v * v * u * b[1] + 3 * v * u * u * c[1] + u ** 3 * d[1])
+
+
+def tail_spine(p):
+    """The tail's centre line, from its root behind the body to the curled tip, bent more toward the tip."""
+    root, n, points = (44, 92), 56, []
+    for i in range(n + 1):
+        s = i / n
+        q = (bezier(root, (31, 92), (23, 81), (23, 67), s * 2) if s < 0.5
+             else bezier((23, 67), (23, 57), (19, 50), (13, 47), s * 2 - 1))
+        a = math.radians(p["tail_base"] + (p["tail_tip"] - p["tail_base"]) * s)
+        dx, dy = q[0] - root[0], q[1] - root[1]
+        points.append((root[0] + dx * math.cos(a) - dy * math.sin(a), root[1] + dx * math.sin(a) + dy * math.cos(a)))
+    return points
+
+
+def tail_band(spine, k):
+    """The outline of a band of the tail: k = 1 is the whole tail, smaller k the stripes inside."""
+    left, right, tangent = [], [], 0.0
+    last = len(spine) - 1
+    for i, (x, y) in enumerate(spine):
+        s = i / last
+        a, b = spine[max(0, i - 1)], spine[min(last, i + 1)]
+        tx, ty = b[0] - a[0], b[1] - a[1]
+        length = max(0.001, math.hypot(tx, ty))
+        tangent = math.atan2(ty, tx)
+        w = k * (3 + 5 * math.sin(math.pi * s ** 0.6))
+        left.append((x - ty / length * w, y + tx / length * w))
+        right.append((x + ty / length * w, y - tx / length * w))
+    tip, r = spine[-1], k * 3
+    cap = [(tip[0] + r * math.cos(tangent + math.pi / 2 - math.pi * j / 12), tip[1] + r * math.sin(tangent + math.pi / 2 - math.pi * j / 12))
+           for j in range(1, 12)]
+    return left + cap + right[::-1]
+
+
+def hex_rgb(h):
+    return ((h >> 16 & 0xFF) / 255, (h >> 8 & 0xFF) / 255, (h & 0xFF) / 255)
+
+
+FUR_ORANGE, FUR_DARK, FUR_CREAM, INK_BLUE = hex_rgb(0xD9823B), hex_rgb(0x7B3F1E), hex_rgb(0xF6DFB8), hex_rgb(0x1B2230)
+EAR_PINK, SCREEN_CYAN, WHITE, ORANGE = hex_rgb(0xEFA77A), hex_rgb(0x45D4FF), (1.0, 1.0, 1.0), hex_rgb(0xFF9F0A)
+MASCOT_DISK, RING_WIDTH, RING_STEP, RING_GAP = 104, 5, 10, 70
+
+
+def quota_rgb(p):
+    return hex_rgb(0xFF453A) if p >= 90 else hex_rgb(0xFF9F0A) if p >= 70 else hex_rgb(0x34C759)
+
+
+def mascot_side(rings):
+    return MASCOT_DISK + 2 * (7 + (max(rings, 1) - 1) * RING_STEP + RING_WIDTH / 2 + 4)
+
+
+class Saved:
+    def __init__(self, cr):
+        self.cr = cr
+
+    def __enter__(self):
+        self.cr.save()
+        return self.cr
+
+    def __exit__(self, *_):
+        self.cr.restore()
+
+
+class Faded:
+    """Draws what is inside at an opacity, as one layer."""
+
+    def __init__(self, cr, alpha):
+        self.cr, self.alpha = cr, alpha
+
+    def __enter__(self):
+        self.cr.push_group()
+        return self.cr
+
+    def __exit__(self, *_):
+        self.cr.pop_group_to_source()
+        self.cr.paint_with_alpha(self.alpha)
+
+
+def oval(cr, cx, cy, rx, ry):
+    cr.new_path()
+    if rx <= 0 or ry <= 0:
+        return
+    with Saved(cr):
+        cr.translate(cx, cy)
+        cr.scale(rx, ry)
+        cr.arc(0, 0, 1, 0, 2 * math.pi)
+    cr.close_path()
+
+
+def rounded(cr, x, y, w, h, r):
+    cr.new_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+
+
+def poly(cr, points, close=False):
+    cr.new_path()
+    cr.move_to(*points[0])
+    for pt in points[1:]:
+        cr.line_to(*pt)
+    if close:
+        cr.close_path()
+
+
+def curve(cr, start, control, end):
+    """A quadratic curve, as cairo only draws cubic ones."""
+    x0, y0 = start
+    cr.new_path()
+    cr.move_to(x0, y0)
+    cr.curve_to(x0 + 2 / 3 * (control[0] - x0), y0 + 2 / 3 * (control[1] - y0),
+                end[0] + 2 / 3 * (control[0] - end[0]), end[1] + 2 / 3 * (control[1] - end[1]), *end)
+
+
+def fill(cr, rgb, alpha=1.0):
+    cr.set_source_rgba(*rgb, alpha)
+    cr.fill()
+
+
+def stroke(cr, rgb, width, alpha=1.0):
+    cr.set_source_rgba(*rgb, alpha)
+    cr.set_line_width(width)
+    cr.set_line_cap(1)
+    cr.set_line_join(1)
+    cr.stroke()
+
+
+def inked(cr, rgb, line=2.0):
+    cr.set_source_rgba(*rgb, 1)
+    cr.fill_preserve()
+    stroke(cr, INK_BLUE, line)
+
+
+def glow(cr, draw, rgb, alpha, spread):
+    """A soft halo around a shape: the shape stroked wider and fainter, as cairo has no blur."""
+    for i in range(4, 0, -1):
+        draw()
+        stroke(cr, rgb, spread * i / 2, alpha / 4)
+
+
+def centered_text(cr, text, x, y, size, rgb, alpha, mono=False, halo=None):
+    cr.select_font_face("monospace" if mono else "sans-serif", 0, 1)
+    cr.set_font_size(size)
+    ext = cr.text_extents(text)
+    cr.new_path()
+    cr.move_to(x - ext.x_bearing - ext.width / 2, y - ext.y_bearing - ext.height / 2)
+    cr.text_path(text)
+    if halo:
+        cr.set_source_rgba(*halo, alpha * 0.45)
+        cr.set_line_width(1.6)
+        cr.stroke_preserve()
+    fill(cr, rgb, alpha)
+
+
+def trimmed(points, part):
+    """The start of a polyline, `part` of its length."""
+    lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:])]
+    left, out = sum(lengths) * part, [points[0]]
+    for (a, b), length in zip(zip(points, points[1:]), lengths):
+        if left >= length:
+            out.append(b)
+            left -= length
+            continue
+        k = left / length if length else 0
+        out.append((a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k))
+        break
+    return out
+
+
+def draw_mascot(cr, size, p, t):
+    """The chipmunk of the logo, seen from the front, drawn in a 100 × 100 box and moved by the clock."""
+    import cairo
+
+    with Saved(cr):
+        cr.scale(size / 100, size / 100)
+        gradient = cairo.RadialGradient(50, 38, 0, 50, 38, 62)
+        gradient.add_color_stop_rgb(0, *hex_rgb(0x252C3B))
+        gradient.add_color_stop_rgb(1, *hex_rgb(0x12151B))
+        oval(cr, 50, 50, 50, 50)
+        cr.set_source(gradient)
+        cr.fill_preserve()
+        cr.set_source_rgba(*hex_rgb(0x070A18), 0.55 * p["night"])
+        cr.fill_preserve()
+        cr.clip()
+
+        if p["night"] > 0.01:
+            for i, (sx, sy) in enumerate([(18, 30), (30, 12), (88, 40), (12, 48), (64, 8), (90, 60), (76, 14)]):
+                r = 0.6 + 0.4 * (i % 3)
+                oval(cr, sx, sy, r, r)
+                fill(cr, WHITE, p["night"] * (0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * 1.7 + i * 2.3))))
+            with Faded(cr, p["night"]):
+                oval(cr, 22, 18, 5, 5)
+                fill(cr, hex_rgb(0xFBE7B5))
+                oval(cr, 24.5, 16.2, 4.4, 4.4)
+                fill(cr, hex_rgb(0x0E1220))
+
+        dim = 1 - 0.6 * p["night"]
+        win_alpha = (0.22 + 0.2 * p["code"]) * dim
+        rounded(cr, 22, 10, 56, 34, 4)
+        stroke(cr, SCREEN_CYAN, 1.5, win_alpha)
+        for i in range(3):
+            oval(cr, 66 + i * 4, 15, 1.1, 1.1)
+            fill(cr, SCREEN_CYAN, min(1, win_alpha * 1.6))
+        with Saved(cr):
+            cr.rectangle(22, 19, 56, 44 - 21)
+            cr.clip()
+            scroll = frac(t * 0.8) * p["code"]
+            row = int(math.floor(t * 0.8))
+            for i in range(6):
+                y = 22 + (i - scroll) * 5
+                n = row + i if p["code"] > 0.5 else i
+                indent = (n * 7) % 3 * 4
+                w = 8 + (n * 13) % 5 * 3.5
+                poly(cr, [(27 + indent, y), (27 + indent + w, y)])
+                stroke(cr, SCREEN_CYAN, 1.6, (0.14 + 0.22 * p["code"]) * clamp01((y - 19) / 4) * dim)
+
+        with Saved(cr):
+            cr.translate(50, 100 + p["bob"])
+            cr.scale(1 + p["squash"], 1 - p["squash"])
+            cr.translate(-50, -100)
+            draw_body(cr, p, t)
+
+        if p["code"] > 0.02:
+            for i, glyph in enumerate(["{ }", "</>", "01", "λ", "( )", ";", "=>"]):
+                q = frac(t * 0.38 + i / 7)
+                a = p["code"] * math.sin(q * math.pi) * 0.9
+                centered_text(cr, glyph, 84 + 5 * q + 3 * math.sin(i * 2.1 + q * 5), 70 - q * 50, 4.5 + 2.5 * q,
+                              WHITE, a, mono=True, halo=SCREEN_CYAN)
+
+        if p["zzz"] > 0.02:
+            for i in range(3):
+                q = frac(t * 0.3 + i / 3)
+                centered_text(cr, "z", 74 + 10 * q + 2 * math.sin(q * 6), 40 - 26 * q, 5 + 6 * q, WHITE, 0.85 * p["zzz"] * math.sin(q * math.pi))
+
+        if p["alert"] > 0.02:
+            pop = 0.85 + 0.15 * abs(math.sin(t * 6))
+            with Faded(cr, p["alert"]), Saved(cr):
+                cr.translate(80, 22)
+                cr.rotate(math.radians(12 * math.sin(t * 9)))
+                cr.scale(pop, pop)
+                for r, a in ((10, 0.2), (9, 0.35)):
+                    oval(cr, 0, 0, r, r)
+                    fill(cr, ORANGE, a)
+                oval(cr, 0, 0, 7, 7)
+                fill(cr, ORANGE)
+                centered_text(cr, "!", 0, 0, 10, WHITE, 1)
+
+
+def draw_body(cr, p, t):
+    spine = tail_spine(p)
+    poly(cr, tail_band(spine, 1), close=True)
+    inked(cr, FUR_ORANGE)
+    poly(cr, tail_band(spine, 0.66), close=True)
+    fill(cr, FUR_DARK)
+    poly(cr, tail_band(spine, 0.34), close=True)
+    fill(cr, FUR_ORANGE)
+
+    oval(cr, 50, 88, 24, 23)
+    inked(cr, FUR_ORANGE)
+    oval(cr, 50, 90, 13.5, 17)
+    fill(cr, FUR_CREAM)
+    for side in (-1, 1):
+        curve(cr, (50 + side * 18, 74), (50 + side * 23, 85), (50 + side * 21, 98))
+        stroke(cr, FUR_DARK, 3)
+
+    hx, hy = p["head_x"], p["head_y"]
+    with Saved(cr):
+        cr.translate(50, 66)
+        cr.rotate(math.radians(p["tilt"]))
+        cr.translate(-50, -66)
+        cr.translate(1.5 * hx, 1.2 * hy)
+        for side in (-1, 1):
+            ex, ey = 50 + side * 15 - 1.2 * hx, 30.5 - 0.8 * hy
+            with Saved(cr):
+                cr.translate(ex, ey + 6)
+                cr.rotate(math.radians(side * (20 + (p["ear"] if side > 0 else 0))))
+                cr.translate(-ex, -ey - 6)
+                oval(cr, ex, ey, 5.5, 7.5)
+                inked(cr, FUR_ORANGE, 1.8)
+                oval(cr, ex, ey + 1, 2.8, 4.6)
+                fill(cr, EAR_PINK)
+        oval(cr, 50, 48, 21, 18.5)
+        inked(cr, FUR_ORANGE)
+
+        with Saved(cr):
+            oval(cr, 50, 48, 20, 17.5)
+            cr.clip()
+            cr.translate(3.2 * hx, 2.2 * hy)
+            poly(cr, [(50, 29), (50, 38)])
+            stroke(cr, FUR_DARK, 3.2)
+            for side in (-1, 1):
+                curve(cr, (50 + side * 5, 38.5), (50 + side * 10, 35.5), (50 + side * 17, 37))
+                stroke(cr, FUR_CREAM, 2.4)
+                curve(cr, (50 + side * 11.5, 45), (50 + side * 17, 44), (50 + side * 21, 40))
+                stroke(cr, FUR_DARK, 3)
+                curve(cr, (50 + side * 5, 50), (50 + side * 12, 51), (50 + side * 18, 48))
+                stroke(cr, FUR_CREAM, 2.6)
+
+        with Saved(cr):
+            cr.translate(3.2 * hx, 2.2 * hy)
+            puff = 0.4 * p["code"] * math.sin(t * 9)
+            for side in (-1, 1):
+                oval(cr, 50 + side * 9, 57, 9.5, 7 + puff)
+                inked(cr, FUR_CREAM, 1.4)
+            oval(cr, 50, 54.5, 6.5, 5)
+            inked(cr, FUR_CREAM, 1.4)
+            oval(cr, 50, 51.8, 2.8, 2)
+            fill(cr, INK_BLUE)
+            if p["mouth"] > 0.1:
+                oval(cr, 50, 58, 1.6 + 0.6 * p["mouth"], 0.8 + 2 * p["mouth"])
+                fill(cr, hex_rgb(0x4A1E1E))
+            else:
+                curve(cr, (46.5, 56), (48, 58), (50, 55.5))
+                stroke(cr, INK_BLUE, 1.1)
+                curve(cr, (50, 55.5), (52, 58), (53.5, 56))
+                stroke(cr, INK_BLUE, 1.1)
+            for side in (-1, 1):
+                cx, cy = 50 + side * 8.5, 45.0
+                if p["happy"] > 0.5:
+                    curve(cr, (cx - 3, cy + 1.5), (cx, cy - 4), (cx + 3, cy + 1.5))
+                    stroke(cr, INK_BLUE, 1.6)
+                    oval(cr, cx + side * 3, cy + 7, 2.6, 1.4)
+                    fill(cr, EAR_PINK, 0.8)
+                elif p["eye_open"] > 0.2:
+                    ex, ey = cx + 0.9 * p["look_x"], cy + 0.8 * p["look_y"]
+                    oval(cr, ex, ey, 3.1, 3.7 * p["eye_open"])
+                    fill(cr, INK_BLUE)
+                    if p["eye_open"] > 0.6:
+                        oval(cr, ex + 1.1, ey - 1.3, 1.05, 1.05)
+                        fill(cr, WHITE)
+                        oval(cr, ex - 1, ey + 1.4, 0.5, 0.5)
+                        fill(cr, WHITE, 0.7)
+                else:
+                    curve(cr, (cx - 3.2, cy), (cx, cy + 3), (cx + 3.2, cy))
+                    stroke(cr, INK_BLUE, 1.4)
+
+    import cairo
+
+    hold = cairo.Matrix()
+    hold.translate(50, 79 + (1 - p["tablet"]) * 30)
+    hold.rotate(math.radians(-4))
+    tap = p["tap"] * math.sin(t * 14)
+    if p["tablet"] > 0.02:
+        with Faded(cr, p["tablet"]), Saved(cr):
+            cr.transform(hold)
+            for i, a in enumerate((0.12, 0.2, 0.3)):
+                rounded(cr, -16 - 2 + i, -11 - 2 + i, 32 + 4 - 2 * i, 22 + 4 - 2 * i, 5)
+                fill(cr, SCREEN_CYAN, a * p["glow"])
+            gradient = cairo.LinearGradient(0, -9, 0, 9)
+            gradient.add_color_stop_rgb(0, *hex_rgb(0x2B5A86))
+            gradient.add_color_stop_rgb(1, *hex_rgb(0x16304A))
+            rounded(cr, -14, -9, 28, 18, 3)
+            cr.set_source(gradient)
+            cr.fill_preserve()
+            stroke(cr, SCREEN_CYAN, 1.4, 0.5 + 0.5 * p["glow"])
+            poly(cr, [(-10, -5), (-5, -5)])
+            stroke(cr, SCREEN_CYAN, 1.2, 0.6)
+            c = frac(t / CHART_CYCLE)
+            chart = trimmed([(-9, 5), (-4, 0), (-1, 3), (4, -3), (9, -6)], min(1, c / 0.7) if p["code"] > 0.5 else 1)
+            glow(cr, lambda: poly(cr, chart), SCREEN_CYAN, p["glow"], 2.5)
+            poly(cr, chart)
+            stroke(cr, SCREEN_CYAN, 1.5)
+            if p["code"] > 0.5 and c > 0.7:
+                k = (c - 0.7) / 0.3
+                for i in range(8):
+                    a = i / 8 * 2 * math.pi
+                    r0 = 1.5 + 5 * k
+                    r1 = r0 + 2.5 * (1 - k)
+                    poly(cr, [(9 + r0 * math.cos(a), -6 + r0 * math.sin(a)), (9 + r1 * math.cos(a), -6 + r1 * math.sin(a))])
+                    stroke(cr, hex_rgb(0xFFE27A), 1.1, 1 - k)
+    if p["tablet"] < 0.98:
+        with Faded(cr, 1 - p["tablet"]):
+            oval(cr, 50, 79, 4.6, 5.4)
+            inked(cr, hex_rgb(0xB0672E), 1.4)
+            rounded(cr, 44.6, 72, 10.8, 4.6, 2.3)
+            inked(cr, hex_rgb(0x6E3C1C), 1.4)
+            poly(cr, [(50, 72), (51, 69.5)])
+            stroke(cr, INK_BLUE, 1.4)
+            oval(cr, 48.4, 79.5, 1, 1.8)
+            fill(cr, WHITE, 0.35)
+    k = clamp01(p["tablet"])
+    for (rx, ry), held in zip([(44.5, 78), (55.5, 78)], [hold.transform_point(-14, 1 + tap), hold.transform_point(14, 1 - tap)]):
+        oval(cr, rx + (held[0] - rx) * k, ry + (held[1] - ry) * k, 3.2 + 0.3 * (1 - k), 4 - (1 - k))
+        inked(cr, FUR_ORANGE, 1.4)
+
+
+def draw_cup(cr, x, y):
+    """A small coffee cup centred on (x, y), for the screen kept on."""
+    rounded(cr, x - 4, y - 3, 6.5, 5.5, 1.2)
+    fill(cr, ORANGE)
+    cr.new_path()
+    cr.arc(x + 2.7, y - 0.4, 1.7, -math.pi / 2, math.pi / 2)
+    stroke(cr, ORANGE, 1.1)
+    poly(cr, [(x - 5, y + 3.6), (x + 4, y + 3.6)])
+    stroke(cr, ORANGE, 1.2)
+
+
+def draw_mascot_disk(cr, quotas, pose, t, caffeinated):
+    """The whole round overlay: the dark disk, the quota rings with their percentage and the chipmunk."""
+    side = mascot_side(len(quotas))
+    c = side / 2
+    oval(cr, c, c, c, c)
+    fill(cr, (0, 0, 0), 0.45)
+    arc = (360 - RING_GAP) / 360
+    start = math.radians(90 + RING_GAP / 2)
+    for i, q in enumerate(quotas):
+        r = MASCOT_DISK / 2 + 7 + i * RING_STEP
+        cr.new_path()
+        cr.arc(c, c, r, start, start + 2 * math.pi * arc)
+        stroke(cr, WHITE, RING_WIDTH, 0.12)
+        if q["pct"] > 0:
+            cr.new_path()
+            cr.arc(c, c, r, start, start + 2 * math.pi * arc * min(1, q["pct"] / 100))
+            stroke(cr, quota_rgb(q["pct"]), RING_WIDTH)
+        cr.select_font_face("sans-serif", 0, 1)
+        cr.set_font_size(8.5)
+        pct = "–" if q["pct"] < 0 else f"{q['pct']:.0f} %"
+        baseline = c + r + 3
+        cr.move_to(c - 18, baseline)
+        cr.set_source_rgba(*WHITE, 0.55)
+        cr.show_text(quota_letter(q))
+        cr.move_to(c + 18 - cr.text_extents(pct).x_advance, baseline)
+        cr.set_source_rgba(*(WHITE if q["pct"] < 0 else quota_rgb(q["pct"])), 0.55 if q["pct"] < 0 else 1)
+        cr.show_text(pct)
+    with Saved(cr):
+        cr.translate(c - MASCOT_DISK / 2, c - MASCOT_DISK / 2)
+        draw_mascot(cr, MASCOT_DISK, pose, t)
+    if caffeinated:
+        oval(cr, 16, 16, 10, 10)
+        fill(cr, (0, 0, 0), 0.7)
+        draw_cup(cr, 16, 16)
+
+
 def dump():
     ledger = Ledger()
     ledger.scan()
@@ -1059,6 +1653,12 @@ def dump():
     assert desktop_url("/r x", "hi") == "claude://code/new?folder=%2Fr%20x&q=hi"
     assert [s["pid"] for s in idle_sessions([{"pid": 1, "status": "idle", "updated": 0}, {"pid": 2, "status": "busy", "updated": 0},
                                              {"pid": 3, "status": "idle", "updated": 3000}], 4000)] == [1]
+    assert [mascot_mood(rows, 4000) for rows in ([{"status": "busy", "updated": 0}, {"status": "idle", "updated": 3900}],
+                                                [{"status": "?", "updated": 0}], [{"status": "idle", "updated": 3500}], [])] == [
+        "working", "alert", "idle", "sleeping"]
+    assert [quota_letter({"id": i, "label": "x"}) for i in ("five_hour", "seven_day", "seven_day_opus", "other")] == ["S", "W", "O", "X"]
+    assert trimmed([(0, 0), (4, 0), (4, 4)], 0.75) == [(0, 0), (4, 0), (4, 2.0)] and trimmed([(0, 0), (2, 0)], 1) == [(0, 0), (2, 0)]
+    assert mix_poses(base_pose(), mascot_pose("sleeping", 1), 0.5)["night"] == 0.5
     assert order_folders(["/a", "/b", "/c"], "/", "/b") == ["/", "/a", "/b", "/c"]
     assert order_folders(["/a", "/b"], "/gone-for-good", "/b") == ["/b", "/a"] and order_folders(["/a"], None, None) == ["/a"]
     assert herdr_pane_id('{"id": "1", "result": {"root_pane": {"pane_id": "p_3"}}}') == "p_3" and herdr_pane_id("error") is None
@@ -1124,6 +1724,9 @@ window { background-color: transparent; }
 .stop { font-size: 8px; padding: 0 2px; }
 .pill { background: rgba(255, 255, 255, 0.08); border: none; box-shadow: none; border-radius: 14px; padding: 6px 10px;
   color: #eee; font-size: 12px; min-height: 0; }
+.mascot-card { background-color: rgba(24, 24, 28, 0.88); border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 6px; color: #eee; }
+.more { font-size: 11px; color: rgba(255, 255, 255, 0.55); padding: 2px 10px; }
 .pill-on { background: rgba(255, 159, 10, 0.3); color: #ff9f0a; }
 progressbar trough { min-height: 5px; border-radius: 3px; background-color: rgba(255, 255, 255, 0.12); border: none; }
 progressbar progress { min-height: 5px; border-radius: 3px; border: none; }
@@ -1186,6 +1789,10 @@ def run_gui():
             self.autostart_items = []
             self.extras_state = None
             self.awake_cookie = None
+            self.blend = MoodBlend()
+            self.mascot_area = None
+            self.animating = False
+            self.press = None
 
             provider = Gtk.CssProvider()
             provider.load_from_data(CSS)
@@ -1245,6 +1852,7 @@ def run_gui():
                 self.indicator.set_menu(self.build_menu(with_toggle=True))
             self.update_indicator()
 
+            self.render()
             if not (self.indicator and self.config.get("hidden")):
                 self.win.show_all()
             threading.Thread(target=self.first_scan, daemon=True).start()
@@ -1294,6 +1902,17 @@ def run_gui():
                 # after set_active, which also emits "activate"; later, as the handler replaces this menu
                 item.connect("activate", lambda _i, code=code: GLib.idle_add(self.pick_language, code))
                 languages.append(item)
+            displays = Gtk.Menu()
+            for label, mascot in ((tr("Panneau", "Panel"), False), (tr("Tamia", "Chipmunk"), True)):
+                item = Gtk.CheckMenuItem(label=label)
+                item.set_draw_as_radio(True)
+                item.set_active(mascot == self.mascot())
+                if mascot and not has_pycairo():
+                    item.set_sensitive(False)
+                    item.set_tooltip_text(tr("Installez python3-gi-cairo (Debian / Ubuntu) ou python-cairo (Arch)",
+                                             "Install python3-gi-cairo (Debian / Ubuntu) or python-cairo (Arch)"))
+                item.connect("activate", lambda _i, mascot=mascot: GLib.idle_add(self.pick_display, mascot))
+                displays.append(item)
             targets = Gtk.Menu()
             for target in self.targets:
                 item = Gtk.CheckMenuItem(label=launch_target_label(target))
@@ -1316,6 +1935,7 @@ def run_gui():
                 folders.append(item)
             entries = [(tr("Afficher / masquer", "Show / hide"), self.toggle_visible)] if with_toggle else []
             entries += [(tr("Réduire / déplier", "Collapse / expand"), self.toggle_collapsed),
+                        (tr("Affichage", "Display"), displays),
                         (tr("Rafraîchir les quotas", "Refresh quotas"), self.refresh_quota),
                         (tr("Vérifier les mises à jour", "Check for updates"), self.update_from_github),
                         (tr("Lancer au démarrage", "Launch at login"), self.toggle_autostart, "check"),
@@ -1386,6 +2006,17 @@ def run_gui():
             self.fill_extras()
             for _arts, _skills, routines_menu in self.extras:
                 self.fill_routines(routines_menu)
+
+        def mascot(self):
+            return self.config.get("display") == "mascot" and has_pycairo()
+
+        def pick_display(self, mascot):
+            if mascot != self.mascot():
+                self.config["display"] = "mascot" if mascot else "panel"
+                self.save_config()
+                self.rebuild_menus()
+                self.render()
+            return False
 
         def pick_language(self, code):
             if code:
@@ -1988,6 +2619,11 @@ def run_gui():
             return self.label("●", cls, "small", ellipsize=False)
 
         def render(self):
+            if self.mascot():
+                self.render_mascot()
+                return
+            self.root.get_style_context().add_class("panel")
+            self.root.set_size_request(360, -1)
             now = time.time()
             start_of_day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
             collapsed = self.config.get("collapsed", False)
@@ -2090,8 +2726,130 @@ def run_gui():
                     self.root.pack_start(close, False, False, 0)
 
             self.root.show_all()
+            self.fit_window()
+
+        def fit_window(self):
+            """Resizes the window to its content, keeping its right edge where it was (the chipmunk is narrower than the panel)."""
+            width = self.win.get_size()[0]
+            x, y = self.win.get_position()
             _, natural = self.win.get_preferred_size()
             self.win.resize(max(natural.width, 1), max(natural.height, 1))
+            if not self.use_layer and self.win.get_visible() and natural.width != width:
+                self.win.move(x + width - natural.width, y)
+
+        def mascot_quotas(self):
+            return [q for q in self.quota_rows or PLACEHOLDER_QUOTAS if q["id"] in ("five_hour", "seven_day")]
+
+        def render_mascot(self):
+            now = time.time()
+            collapsed = self.config.get("collapsed", False)
+            for child in self.root.get_children():
+                self.root.remove(child)
+            self.root.get_style_context().remove_class("panel")
+            self.root.set_size_request(-1, -1)
+            if not self.mascot_area:
+                self.mascot_area = Gtk.DrawingArea()
+                self.mascot_area.set_halign(Gtk.Align.CENTER)
+                self.mascot_area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+                                            | Gdk.EventMask.POINTER_MOTION_MASK)
+                self.mascot_area.connect("draw", self.draw_mascot)
+                self.mascot_area.connect("button-press-event", self.mascot_press)
+                self.mascot_area.connect("motion-notify-event", self.mascot_motion)
+                self.mascot_area.connect("button-release-event", self.mascot_release)
+            side = int(math.ceil(mascot_side(len(self.mascot_quotas()))))
+            self.mascot_area.set_size_request(side, side)
+            self.mascot_area.set_tooltip_text(self.mascot_tooltip(now))
+            self.root.pack_start(self.mascot_area, False, False, 0)
+
+            if self.sessions:
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                card.get_style_context().add_class("mascot-card")
+                card.set_size_request(280 if collapsed else 340, -1)
+                card.set_halign(Gtk.Align.CENTER)
+                if collapsed:
+                    for s in self.sessions[:COMPACT_SESSIONS]:
+                        line = self.session_line(s, now)
+                        line.get_style_context().add_class("chip")
+                        if s["title"]:
+                            line.set_tooltip_text(s["title"])
+                        card.pack_start(self.session_clickable(line, s), False, False, 0)
+                else:
+                    for s in self.sessions:
+                        card.pack_start(self.session_clickable(self.session_card(s, now), s), False, False, 0)
+                    idle = idle_sessions(self.sessions, now)
+                    if idle:
+                        close = Gtk.Button(label="✕ " + tr(f"Fermer les inactives depuis 1 h ({len(idle)})", f"Close idle for 1 h ({len(idle)})"))
+                        close.get_style_context().add_class("pill")
+                        close.get_child().set_ellipsize(3)
+                        close.set_tooltip_text("\n".join(f"{s['project']} — {fmt_age(s['updated'], now)}" for s in idle))
+                        close.connect("clicked", lambda *_, idle=idle: self.confirm_stop_idle(idle))
+                        card.pack_start(close, False, False, 0)
+                extra = len(self.sessions) - COMPACT_SESSIONS
+                more = f"+ {extra} session{'s' if extra > 1 else ''}  " if collapsed and extra > 0 else ""
+                toggle = Gtk.Button(label=more + ("▾" if collapsed else "▴"))
+                toggle.get_style_context().add_class("flat")
+                toggle.get_style_context().add_class("more")
+                toggle.set_tooltip_text(tr("Déplier", "Expand") if collapsed else tr("Réduire", "Collapse"))
+                toggle.connect("clicked", self.toggle_collapsed)
+                card.pack_start(toggle, False, False, 0)
+                self.root.pack_start(card, False, False, 0)
+
+            self.root.show_all()
+            self.fit_window()
+            if not self.animating:
+                self.animating = True
+                GLib.timeout_add(33, self.animate)
+
+        def animate(self):
+            if not self.mascot() or not self.mascot_area:
+                self.animating = False
+                return False
+            if self.win.get_visible():
+                self.mascot_area.queue_draw()
+            return True
+
+        def draw_mascot(self, area, cr):
+            t = time.monotonic()
+            quotas = self.mascot_quotas()
+            pose = self.blend.pose(mascot_mood(self.sessions, time.time()), t)
+            side = mascot_side(len(quotas))
+            window = area.get_window()
+            pointer = Gdk.Display.get_default().get_default_seat().get_pointer()
+            if window and pointer:
+                _, mx, my, _ = window.get_device_position(pointer)
+                self.blend.follow(mx - side / 2, my - side / 2, t, pose)
+            draw_mascot_disk(cr, quotas, pose, t, self.awake_cookie is not None)
+            return False
+
+        def mascot_tooltip(self, now):
+            lines = [tr("Tamia : ", "Chipmunk: ") + mood_label(mascot_mood(self.sessions, now))]
+            lines += [f"{quota_label(q)}{tr(' :', ':')} {q['pct']:.0f} % {fmt_reset(q['resets_at'], now)}" for q in self.mascot_quotas() if q["pct"] >= 0]
+            lines += [f"{s['project']} — {status_label(s['status'])}" + (f" — {shorten(s['title'], 50)}" if s["title"] else "")
+                      for s in self.sessions[:6]]
+            lines.append(tr("Clic : menu · glisser pour déplacer", "Click: menu · drag to move") if not self.use_layer else tr("Clic : menu", "Click: menu"))
+            return "\n".join(lines)
+
+        def mascot_press(self, _w, event):
+            if event.type != Gdk.EventType.BUTTON_PRESS:
+                return True
+            if event.button == 3:
+                self.menu.popup_at_pointer(event)
+            elif event.button == 1:
+                self.press = (event.x_root, event.y_root)
+            return True
+
+        def mascot_motion(self, _w, event):
+            if self.press and math.hypot(event.x_root - self.press[0], event.y_root - self.press[1]) >= 3:
+                self.press = None
+                if not self.use_layer:
+                    self.win.begin_move_drag(1, int(event.x_root), int(event.y_root), event.time)
+            return True
+
+        def mascot_release(self, _w, event):
+            if event.button == 1 and self.press:
+                self.press = None
+                self.menu.popup_at_pointer(event)
+            return True
 
         def session_line(self, s, now):
             status_cls = {"busy": "dot-busy", "idle": "dot-idle"}.get(s["status"], "dot-other")
