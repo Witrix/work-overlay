@@ -1504,6 +1504,12 @@ func mascotMood(_ sessions: [SessionRow], now: Date) -> Mood {
     return .sleeping
 }
 
+// The session a click on the animal brings forward, in the order of mascotMood: the first one waiting
+// on us, else the first one working; nil when all rest, and the click shows the menu.
+func mascotClickTarget(_ sessions: [SessionRow]) -> SessionRow? {
+    sessions.first(where: { !["idle", "busy", "?"].contains($0.status) }) ?? sessions.first(where: { $0.status == "busy" })
+}
+
 func moodLabel(_ m: Mood) -> String {
     switch m {
     case .working: return t("travaille", "working")
@@ -2877,6 +2883,7 @@ let ringMargin: CGFloat = 6
 
 final class MascotHandleView: NSView {
     var onClick: () -> Void = {}
+    var onRightClick: () -> Void = {}
     private var start: NSPoint?
     private var origin = NSPoint.zero
     private var moved = false
@@ -2898,16 +2905,18 @@ final class MascotHandleView: NSView {
         if start != nil, !moved { onClick() }
         start = nil
     }
-    override func rightMouseDown(with event: NSEvent) { onClick() }
+    override func rightMouseDown(with event: NSEvent) { onRightClick() }
 }
 
 struct MascotHandle: NSViewRepresentable {
     let tooltip: String
     let onClick: () -> Void
+    let onRightClick: () -> Void
     func makeNSView(context: Context) -> MascotHandleView { MascotHandleView() }
     func updateNSView(_ v: MascotHandleView, context: Context) {
         v.toolTip = tooltip
         v.onClick = onClick
+        v.onRightClick = onRightClick
     }
 }
 
@@ -3045,7 +3054,7 @@ struct MascotView: View {
             }
             .frame(width: side, height: side)
             .allowsHitTesting(false)
-            .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
+            .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: mascotClick, onRightClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
             .overlay(alignment: .topTrailing) { CaffeinateBadge(on: store.caffeinated, toggle: { store.toggleCaffeinate?() }) }
             if store.sessionsLoading {
                 LoadingRow(text: t("Chargement des sessions…", "Loading sessions…")).modifier(MascotCard())
@@ -3105,8 +3114,17 @@ struct MascotView: View {
         }
         lines += quotas.filter { $0.pct >= 0 }.map { "\(quotaLabel($0))\(t(" :", ":")) \(Int($0.pct.rounded())) % \(fmtReset($0.resetsAt, store.now))" }
         lines += store.sessions.prefix(6).map { "\($0.project) — \(statusLabel($0.status))" + ($0.title.isEmpty ? "" : " — " + shorten($0.title, 50)) }
-        lines.append(t("Clic : menu · glisser pour déplacer", "Click: menu · drag to move"))
+        if let s = mascotClickTarget(store.sessions) {
+            lines.append(t("Clic : afficher ", "Click: show ") + s.project + t(" · clic droit : menu · glisser pour déplacer", " · right-click: menu · drag to move"))
+        } else {
+            lines.append(t("Clic : menu · glisser pour déplacer", "Click: menu · drag to move"))
+        }
         return lines.joined(separator: "\n")
+    }
+
+    // Reads the sessions at click time, not when the view was last drawn.
+    func mascotClick() {
+        if let s = mascotClickTarget(store.sessions) { focusSession(s) } else { (NSApp.delegate as? AppDelegate)?.showMenu() }
     }
 }
 
@@ -4040,6 +4058,12 @@ if CommandLine.arguments.contains("--dump") {
     precondition(mood([("idle", 10), ("busy", 9000)]) == .working && mood([("idle", 10), ("?", 10)]) == .idle
                  && mood([("busy", 10), ("waiting", 10)]) == .alert && mood([("busy", 10), ("?", 10)]) == .working)
     precondition([0, 2, 3, 45, 53, 81, 73, 86, 95, 42].map(weatherKind) == ["clear", "partly", "cloudy", "fog", "rain", "rain", "snow", "snow", "storm", "cloudy"])
+    let target = { (rows: [(String, String)]) in
+        mascotClickTarget(rows.map { SessionRow(id: $0.0, name: "", project: "p", status: $0.1, title: "", activity: "", updated: Date(),
+                                                tokens5h: 0, pid: 1, agents: [], cwd: "/", sessionId: "", inExtension: false, git: nil) })?.id
+    }
+    precondition(target([("a", "idle"), ("b", "busy"), ("c", "waiting"), ("d", "busy")]) == "c"
+                 && target([("a", "idle"), ("b", "busy"), ("c", "busy")]) == "b" && target([("a", "idle"), ("b", "?")]) == nil)
     precondition(mood([("idle", 60)]) == .idle && mood([("idle", 4000)]) == .sleeping && mood([]) == .sleeping)
     let letter = { (id: String) in quotaLetter(QuotaRow(id: id, label: "", pct: 0, resetsAt: nil)) }
     precondition(["five_hour", "seven_day", "seven_day_fable", "seven_day_oauth_apps"].map(letter) == ["S", "W", "F", "A"])

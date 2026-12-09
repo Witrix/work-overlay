@@ -1147,6 +1147,13 @@ def mascot_mood(sessions, now):
     return "sleeping"
 
 
+def mascot_click_target(sessions):
+    """The session a click on the animal brings forward, in the order of mascot_mood: the first one waiting
+    on us, else the first one working; None when all rest, and the click shows the menu."""
+    return (next((s for s in sessions if s["status"] not in ("idle", "busy", "?")), None)
+            or next((s for s in sessions if s["status"] == "busy"), None))
+
+
 def mood_label(mood):
     return {"working": tr("travaille", "working"), "alert": tr("t'attend", "waiting for you"),
             "idle": tr("au repos", "resting"), "sleeping": tr("dort", "asleep")}[mood]
@@ -2817,6 +2824,8 @@ def dump():
                                                 [{"status": "busy", "updated": 0}, {"status": "waiting", "updated": 0}],
                                                 [{"status": "busy", "updated": 0}, {"status": "?", "updated": 0}])] == [
         "working", "sleeping", "idle", "sleeping", "alert", "working"]
+    assert [(mascot_click_target([{"pid": i, "status": st} for i, st in enumerate(rows)]) or {}).get("pid")
+            for rows in (["idle", "busy", "waiting", "busy"], ["idle", "busy", "busy"], ["idle", "?"])] == [2, 1, None]
     ts = lambda s: datetime.strptime(s, "%Y-%m-%d %H:%M").timestamp()
     assert [workday_section(ts("2026-12-10 10:00"), ts(d)) for d in ("2026-12-03 12:00", "2026-12-04 09:00", "2026-12-05 09:00",
                                                                      "2026-12-07 09:00", "2026-12-09 09:00", "2026-12-10 08:00")] == [0, 1, 1, 2, 4, 4]
@@ -3622,15 +3631,27 @@ def run_gui():
                 self.show_message(Gtk.MessageType.ERROR, tr("Impossible de garder l'écran allumé", "Could not keep the screen on"), e.message)
             self.render()
 
-        def session_clickable(self, widget, s):
-            """A click anywhere on a session (but its buttons) shows it in Herdr or VS Code. Other apps are left
+        def session_shower(self, s):
+            """The hint and the action that show a session in Herdr or VS Code, or None. Other apps are left
             alone: Wayland does not let the overlay raise another app's window."""
             if s.get("herdr"):
-                hint, show = tr(f"Afficher dans Herdr ({s['herdr']})", f"Show in Herdr ({s['herdr']})"), lambda: self.show_in_herdr(s["herdr"])
-            elif s.get("vscode"):
-                hint, show = tr("Afficher dans VS Code", "Show in VS Code"), lambda: self.show_in_vscode(s)
-            else:
+                return tr(f"Afficher dans Herdr ({s['herdr']})", f"Show in Herdr ({s['herdr']})"), lambda: self.show_in_herdr(s["herdr"])
+            if s.get("vscode"):
+                return tr("Afficher dans VS Code", "Show in VS Code"), lambda: self.show_in_vscode(s)
+            return None
+
+        def mascot_shower(self):
+            """The session a left click on the animal shows, with its hint and action, or None for the menu."""
+            target = mascot_click_target(self.sessions)
+            shower = target and self.session_shower(target)
+            return (target, *shower) if shower else None
+
+        def session_clickable(self, widget, s):
+            """A click anywhere on a session (but its buttons) shows it in Herdr or VS Code."""
+            shower = self.session_shower(s)
+            if not shower:
                 return widget
+            hint, show = shower
             box = Gtk.EventBox()
             box.add(widget)
             if not widget.get_tooltip_text():
@@ -4139,7 +4160,12 @@ def run_gui():
             lines += [f"{s['project']} — {status_label(s['status'])}" + (f" — {shorten(s['title'], 50)}" if s["title"] else "")
                       for s in self.sessions[:6]]
             lines.append(tr("☕ : garder l'écran allumé", "☕: keep the screen on"))
-            lines.append(tr("Clic : menu · glisser pour déplacer", "Click: menu · drag to move") if not self.use_layer else tr("Clic : menu", "Click: menu"))
+            drag = "" if self.use_layer else tr(" · glisser pour déplacer", " · drag to move")
+            shown = self.mascot_shower()
+            if shown:
+                lines.append(tr("Clic : afficher ", "Click: show ") + shown[0]["project"] + tr(" · clic droit : menu", " · right-click: menu") + drag)
+            else:
+                lines.append(tr("Clic : menu", "Click: menu") + drag)
             return "\n".join(lines)
 
         def mascot_press(self, _w, event):
@@ -4162,8 +4188,11 @@ def run_gui():
             if event.button == 1 and self.press:
                 self.press = None
                 cx, cy = cup_badge(mascot_side(len(self.mascot_quotas())))
+                shown = self.mascot_shower()
                 if math.hypot(event.x - cx, event.y - cy) <= CUP_RADIUS:
                     self.toggle_awake()
+                elif shown:
+                    shown[2]()
                 else:
                     self.menu.popup_at_pointer(event)
             return True

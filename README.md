@@ -107,8 +107,9 @@ The same menu opens from the `⋯` button in the panel header. It also has:
   open at the bottom with their percentage in the gap, preceded by S or W. The coffee cup in the top
   right corner keeps the display awake, like the panel's button (orange while it does). Below it, the sessions
   are listed as in the panel: the first 3 when it is collapsed, all of them with their details when
-  it is expanded. The chevron under the list toggles between the two, like the panel's. Hover the chipmunk for the details, click it
-  for the menu, drag it to move it. **Shuby** is the same overlay with a long-haired tortoiseshell tabby cat in place
+  it is expanded. The chevron under the list toggles between the two, like the panel's. Hover the chipmunk for the details, drag it to move it. A click on
+  it brings forward the first session that waits on you, else the first one that works, like a click on that session;
+  when none does, it opens the menu, which a right-click always opens. **Shuby** is the same overlay with a long-haired tortoiseshell tabby cat in place
   of the chipmunk, sitting on a window sill next to a plant: green eyes, white chin and bib, a red bow and a fluffy ringed tail.
   Instead of the tablet, it plays with a yarn ball while a session works: it swipes it across the floor with one paw,
   the ball hops and rolls, its loose end trailing, and the other paw swipes it back; its pupils widen and its tail
@@ -334,7 +335,9 @@ The token is read from `~/.claude/.credentials.json`.
   `GDK_BACKEND=x11 python3 linux/work_overlay.py`.
 
 Right-click the panel to collapse it, refresh quotas or quit. **Affichage** in that menu switches to
-**Tamia**, the chipmunk described above, **Shuby**, the cat, or **Telula**, the dog: click it for the menu, drag it to move it (X11). It needs
+**Tamia**, the chipmunk described above, **Shuby**, the cat, or **Telula**, the dog: a click shows the first session that waits on you, else the first one that
+works (when it is in Herdr or VS Code, as for a click on the session), and otherwise opens the menu; a right-click always
+opens the menu; drag it to move it (X11). It needs
 `python3-gi-cairo` on Debian / Ubuntu or `python-cairo` on Arch; without it the entry is greyed out.
 Tick **Lancer au démarrage** in that menu to start the overlay when you log in: it writes `~/.config/autostart/work-overlay.desktop`,
 which runs this script with the same Python; untick it to remove the file. The menu also has **Derniers
