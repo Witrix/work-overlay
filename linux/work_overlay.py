@@ -1251,12 +1251,14 @@ class SessionScanner:
                     updated = max(updated, date)
                 title = self.title(sid, path, tail)
                 agents = self.agents(path, now)
-            if o.get("status") != "busy" and not (title or activity or agents):
+            status = session_status(o.get("status", "?"), agents)
+            updated = max([updated] + [a["updated"] for a in agents if a["running"]])
+            if status != "busy" and not (title or activity or agents):
                 continue
             git = self.git.get(cwd, now)
             rows.append({
                 "project": os.path.basename(cwd) or o.get("name", "?"),
-                "status": o.get("status", "?"),
+                "status": status,
                 "title": title,
                 "activity": activity,
                 "updated": updated,
@@ -1372,6 +1374,11 @@ def quota_level(p):
 
 
 IDLE_AFTER = 3600
+
+
+# Claude Code marks a session idle as soon as its main thread hands back, even while a background subagent works.
+def session_status(raw, agents):
+    return "busy" if raw in ("idle", "?") and any(a["running"] for a in agents) else raw
 
 
 def idle_sessions(sessions, now):
@@ -3128,6 +3135,8 @@ def dump():
     assert vscode_url("/s a+b & c=é") == "vscode://anthropic.claude-code/open?prompt=%2Fs%20a%2Bb%20%26%20c%3D%C3%A9"
     assert vscode_url("") == "vscode://anthropic.claude-code/open"
     assert desktop_url("/r x", "hi") == "claude://code/new?folder=%2Fr%20x&q=hi"
+    assert [session_status(*c) for c in (("idle", [{"running": False}, {"running": True}]), ("idle", [{"running": False}]),
+                                         ("?", [{"running": True}]), ("waiting", [{"running": True}]))] == ["busy", "idle", "busy", "waiting"]
     assert [s["pid"] for s in idle_sessions([{"pid": 1, "status": "idle", "updated": 0}, {"pid": 2, "status": "busy", "updated": 0},
                                              {"pid": 3, "status": "idle", "updated": 3000}], 4000)] == [1]
     assert [mascot_mood(rows, 4000) for rows in ([{"status": "busy", "updated": 0}, {"status": "idle", "updated": 3900}],
