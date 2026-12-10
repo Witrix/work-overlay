@@ -709,7 +709,8 @@ final class SessionScanner {
                 title = self.title(sid: sid, url: t, tail: tail)
                 agentRows = agents(transcript: t, now: now)
             }
-            let status = o["status"] as? String ?? "?"
+            let status = sessionStatus(o["status"] as? String ?? "?", agents: agentRows)
+            if let last = agentRows.filter(\.running).map(\.updated).max() { updated = max(updated, last) }
             if status != "busy" && title.isEmpty && activity.isEmpty && agentRows.isEmpty { continue }
             let gitInfo = git(cwd, now: now)
             rows.append(SessionRow(id: "\(pid)-\(sid)",
@@ -1333,6 +1334,11 @@ func statusColor(_ s: String) -> Color {
 }
 
 let idleAfter: TimeInterval = 3600
+
+// Claude Code marks a session idle as soon as its main thread hands back, even while a background subagent works.
+func sessionStatus(_ raw: String, agents: [AgentRow]) -> String {
+    ["idle", "?"].contains(raw) && agents.contains(where: \.running) ? "busy" : raw
+}
 
 // Sessions waiting for nothing: not working, and no activity for an hour.
 func idleSessions(_ sessions: [SessionRow], now: Date) -> [SessionRow] {
@@ -4496,6 +4502,9 @@ if CommandLine.arguments.contains("--dump") {
         SessionRow(id: status + "\(age)", name: "", project: "p", status: status, title: "", activity: "", updated: Date(timeIntervalSinceNow: -age),
                    tokens5h: 0, pid: 1, agents: [], cwd: "/", sessionId: "", inExtension: false, git: nil)
     }
+    let agent = { (running: Bool) in AgentRow(id: "a", label: "", kind: "", activity: "", running: running, updated: Date()) }
+    precondition(sessionStatus("idle", agents: [agent(false), agent(true)]) == "busy" && sessionStatus("idle", agents: [agent(false)]) == "idle"
+                 && sessionStatus("?", agents: [agent(true)]) == "busy" && sessionStatus("waiting", agents: [agent(true)]) == "waiting")
     precondition(idleSessions([row("idle", 4000), row("busy", 4000), row("idle", 100)], now: Date()).map(\.id) == ["idle4000.0"])
     precondition(orderFolders(["/a", "/b", "/c"], defaultFolder: "/d", last: "/b", exists: { _ in true }) == ["/d", "/a", "/b", "/c"])
     precondition(orderFolders(["/a", "/b", "/c"], defaultFolder: "/c", last: "/b", exists: { _ in true }) == ["/c", "/a", "/b"])
