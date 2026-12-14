@@ -1745,9 +1745,14 @@ struct OverlayView: View {
                 PulseDot(color: store.sessions.contains { $0.status == "busy" } ? .green : .gray,
                          pulsing: store.sessions.contains { $0.status == "busy" })
                 Text("Claude").font(.system(size: 13, weight: .bold))
-                if store.collapsed, store.caffeinated {
-                    Image(systemName: "cup.and.saucer.fill").font(.system(size: 10))
-                        .foregroundStyle(Color.orange)
+                if store.collapsed {
+                    Button { store.toggleCaffeinate?() } label: {
+                        Image(systemName: store.caffeinated ? "cup.and.saucer.fill" : "cup.and.saucer").font(.system(size: 10))
+                            .foregroundStyle(store.caffeinated ? Color.orange : Color.secondary)
+                            .frame(width: 18, height: 18).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(caffeinateHelp(store.caffeinated))
                 }
                 if store.collapsed, let q = store.quotas.first {
                     Text("\(Int(q.pct.rounded())) %").font(.system(size: 11, weight: .semibold)).foregroundStyle(quotaColor(q.pct))
@@ -3403,6 +3408,7 @@ struct MascotView: View {
             }
             .frame(width: side, height: side)
             .allowsHitTesting(false)
+            .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).maxY }) { (NSApp.delegate as? AppDelegate)?.avatarBottom = $0 }
             .background(MascotHandle(tooltip: mascotTooltip(mood: mood, quotas: quotas), onClick: mascotClick, onRightClick: { (NSApp.delegate as? AppDelegate)?.showMenu() }))
             .overlay(alignment: .topTrailing) { CaffeinateBadge(on: store.caffeinated, toggle: { store.toggleCaffeinate?() }) }
             if store.sessionsLoading {
@@ -3528,6 +3534,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let quotaInterval: TimeInterval = 300
     var caffeinate: Process?
     var clickThroughItem: NSMenuItem!
+    var keepListItem: NSMenuItem!
+    var avatarBottom: CGFloat = 0
+    var caffeinateItem: NSMenuItem!
     var updateItem: NSMenuItem!
     var loginItem: NSMenuItem!
     var pluginsItem: NSMenuItem!
@@ -3549,6 +3558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.appearance = NSAppearance(named: .vibrantDark)
         panel.contentView = hosting
         panel.ignoresMouseEvents = UserDefaults.standard.bool(forKey: "clickThrough")
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in self?.applyClickThrough() }
         if !panel.setFrameUsingName("WorkOverlay"), let screen = NSScreen.main {
             let v = screen.visibleFrame
             panel.setFrameTopLeftPoint(NSPoint(x: v.maxX - 380, y: v.maxY - 20))
@@ -3574,8 +3584,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: t("Afficher / masquer", "Show / hide"), action: #selector(toggleVisible), keyEquivalent: "")
         clickThroughItem = menu.addItem(withTitle: t("Clics traversants", "Click-through"), action: #selector(toggleClickThrough), keyEquivalent: "")
-        clickThroughItem.state = panel.ignoresMouseEvents ? .on : .off
+        clickThroughItem.state = UserDefaults.standard.bool(forKey: "clickThrough") ? .on : .off
+        keepListItem = menu.addItem(withTitle: t("Garder la liste cliquable", "Keep the list clickable"), action: nil, keyEquivalent: "")
+        keepListItem.indentationLevel = 1
+        refreshKeepListItem()
         menu.addItem(withTitle: t("Réduire / déplier", "Collapse / expand"), action: #selector(toggleCollapsed), keyEquivalent: "")
+        caffeinateItem = menu.addItem(withTitle: t("Garder l'écran allumé", "Keep the screen on"), action: #selector(caffeinateFromMenu), keyEquivalent: "")
+        caffeinateItem.state = store.caffeinated ? .on : .off
         let display = NSMenu()
         for (tag, (title, code)) in [(t("Panneau", "Panel"), "panel"), (t("Tamia", "Chipmunk"), "mascot"), ("Shuby", "shuby"), ("Telula", "telula")].enumerated() {
             let item = display.addItem(withTitle: title, action: #selector(pickDisplay(_:)), keyEquivalent: "")
@@ -4119,9 +4134,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func toggleClickThrough() {
-        panel.ignoresMouseEvents.toggle()
-        UserDefaults.standard.set(panel.ignoresMouseEvents, forKey: "clickThrough")
-        clickThroughItem.state = panel.ignoresMouseEvents ? .on : .off
+        let on = !UserDefaults.standard.bool(forKey: "clickThrough")
+        UserDefaults.standard.set(on, forKey: "clickThrough")
+        clickThroughItem.state = on ? .on : .off
+        refreshKeepListItem()
+        applyClickThrough()
+    }
+
+    @objc func toggleKeepList() {
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "clickThroughKeepList"), forKey: "clickThroughKeepList")
+        refreshKeepListItem()
+        applyClickThrough()
+    }
+
+    // Offered with an animal only, while click-through is on: there is no avatar to click through in the panel.
+    func refreshKeepListItem() {
+        let available = store.mascot && UserDefaults.standard.bool(forKey: "clickThrough")
+        keepListItem.state = UserDefaults.standard.bool(forKey: "clickThroughKeepList") ? .on : .off
+        keepListItem.action = available ? #selector(toggleKeepList) : nil
+    }
+
+    // With "keep the list clickable", clicks go through the avatar but not through the list under it:
+    // the panel takes the mouse only while it is over the list.
+    func applyClickThrough() {
+        guard let panel else { return }
+        var ignore = UserDefaults.standard.bool(forKey: "clickThrough")
+        if ignore, store.mascot, UserDefaults.standard.bool(forKey: "clickThroughKeepList") {
+            let m = NSEvent.mouseLocation, f = panel.frame
+            ignore = !(f.contains(m) && m.y < f.maxY - avatarBottom)
+        }
+        if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
     }
 
     @objc func toggleLaunchAtLogin() {
@@ -4244,10 +4286,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.runModal()
     }
 
+    @objc func caffeinateFromMenu() {
+        toggleCaffeinate()
+    }
+
+    func setCaffeinated(_ on: Bool) {
+        store.caffeinated = on
+        caffeinateItem?.state = on ? .on : .off
+    }
+
     func toggleCaffeinate() {
         if let running = caffeinate {
             caffeinate = nil
-            store.caffeinated = false
+            setCaffeinated(false)
             running.terminate()
             return
         }
@@ -4258,12 +4309,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 guard let self, self.caffeinate === ended else { return }
                 self.caffeinate = nil
-                self.store.caffeinated = false
+                self.setCaffeinated(false)
             }
         }
         guard (try? p.run()) != nil else { return }
         caffeinate = p
-        store.caffeinated = true
+        setCaffeinated(true)
     }
 
     @objc func refreshQuota() {
