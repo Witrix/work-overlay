@@ -3310,6 +3310,7 @@ def run_gui():
             self.weather_missing = None
             self.extras = []
             self.autostart_items = []
+            self.awake_items = []
             self.extras_state = None
             self.awake_cookie = None
             self.blend = MoodBlend()
@@ -3494,11 +3495,12 @@ def run_gui():
                 folders.append(item)
             entries = [(tr("Afficher / masquer", "Show / hide"), self.toggle_visible)] if with_toggle else []
             entries += [(tr("Réduire / déplier", "Collapse / expand"), self.toggle_collapsed),
+                        (tr("Garder l'écran allumé", "Keep the screen on"), self.pick_awake, self.awake_items, self.awake_cookie is not None),
                         (tr("Affichage", "Display"), displays),
                         *(((tr("Animation", "Animation"), animations),) if self.mascot() else ()),
                         (tr("Rafraîchir les quotas", "Refresh quotas"), self.refresh_quota),
                         (tr("Vérifier les mises à jour", "Check for updates"), self.update_from_github),
-                        (tr("Lancer au démarrage", "Launch at login"), self.toggle_autostart, "check"),
+                        (tr("Lancer au démarrage", "Launch at login"), self.toggle_autostart, self.autostart_items, AUTOSTART_FILE.exists()),
                         (tr("Langue", "Language"), languages),
                         (tr("Ouvrir les sessions dans", "Open sessions in"), targets),
                         (tr("Dossier par défaut", "Default folder"), folders),
@@ -3516,11 +3518,11 @@ def run_gui():
                 if entry is None:
                     menu.append(Gtk.SeparatorMenuItem())
                     continue
-                if len(entry) == 3:
+                if len(entry) == 4:
                     item = Gtk.CheckMenuItem(label=entry[0])
-                    item.set_active(AUTOSTART_FILE.exists())
+                    item.set_active(entry[3])
                     item.connect("toggled", entry[1])
-                    self.autostart_items.append(item)
+                    entry[2].append(item)
                     menu.append(item)
                     continue
                 item = Gtk.MenuItem(label=entry[0])
@@ -3560,7 +3562,7 @@ def run_gui():
             return False
 
         def rebuild_menus(self):
-            self.extras, self.autostart_items, self.extras_state = [], [], None
+            self.extras, self.autostart_items, self.awake_items, self.extras_state = [], [], [], None
             self.menu = self.build_menu(with_toggle=False)
             if self.indicator:
                 self.indicator.set_menu(self.build_menu(with_toggle=True))
@@ -3978,7 +3980,13 @@ def run_gui():
                     call("UnInhibit", GLib.Variant("(u)", (cookie,)), None)
             except GLib.Error as e:
                 self.show_message(Gtk.MessageType.ERROR, tr("Impossible de garder l'écran allumé", "Could not keep the screen on"), e.message)
+            for item in self.awake_items:
+                item.set_active(self.awake_cookie is not None)
             self.render()
+
+        def pick_awake(self, item):
+            if item.get_active() != (self.awake_cookie is not None):
+                self.toggle_awake()
 
         def session_shower(self, s):
             """The hint and the action that show a session in Herdr or VS Code, or None. Other apps are left
@@ -4299,8 +4307,14 @@ def run_gui():
                 q = self.quota_rows[0]
                 header.pack_start(self.label(f"{q['pct']:.0f} %", "label", "bold", ellipsize=False), False, False, 0)
                 header.pack_start(self.label(f"· {len(busy)} {tr('actives', 'active')}", "label", "dim", ellipsize=False), False, False, 0)
-            if collapsed and self.awake_cookie is not None:
-                header.pack_start(self.label("☕", "warn", ellipsize=False), False, False, 0)
+            if collapsed:
+                awake = Gtk.Button(label="☕")
+                for cls in ("flat", "toggle", "warn" if self.awake_cookie is not None else "dim"):
+                    awake.get_style_context().add_class(cls)
+                awake.set_tooltip_text(tr("Écran maintenu allumé : cliquez pour arrêter", "Screen kept on: click to stop")
+                                       if self.awake_cookie is not None else tr("Garder l'écran allumé", "Keep the screen on"))
+                awake.connect("clicked", self.toggle_awake)
+                header.pack_start(awake, False, False, 0)
             toggle = Gtk.Button(label="▴" if not collapsed else "▾")
             toggle.get_style_context().add_class("flat")
             toggle.get_style_context().add_class("toggle")

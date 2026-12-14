@@ -100,6 +100,10 @@ that pane opens).
 
 The same menu opens from the `⋯` button in the panel header. It also has:
 
+- **Garder la liste cliquable**, under **Clics traversants**, with an animal: clicks go through the
+  animal and its rings, to the window behind, while the session list under it stays clickable.
+  It takes effect while click-through is ticked.
+
 - **Affichage**: **Panneau** (the default), **Tamia**, **Shuby** or **Telula**. Tamia is a small round overlay with the chipmunk of
   the logo, animated by what your sessions do: it types on its tablet while a session works, puts it
   down and waves at you under an orange "!", the disk's edge pulsing orange, when one waits on you (even if another one works), rests when they are idle and falls asleep after
@@ -246,8 +250,9 @@ Other behaviours:
   in that time, the token count shows instead (`ctx 72k`). Hover it for the percentage and the details.
 - **Quota notifications**: a notification with a sound when a quota crosses 80 %, then 95 %. macOS
   shows them under "Script Editor"; allow its notifications in System Settings if none appear.
-- **Keep the display awake**: the **Garder l'écran allumé** button under the quotas runs
-  `caffeinate -d` until you click it again or quit the overlay.
+- **Keep the display awake**: the **Garder l'écran allumé** button under the quotas, the item of the
+  same name in the menu, or the coffee cup in the header of the collapsed panel runs `caffeinate -d`
+  until you click it again or quit the overlay. The menu item is ticked and the cup is orange while it runs.
 - **Weekly pace**: the weekly gauges are split in fifths, one per working day (Monday to Friday) of
   the quota's week, the reset day being the first. A small triangle marks today's fifth: on a weekend
   it stays on the Friday's, or on the Monday's when the week starts on a weekend. It is green while the
